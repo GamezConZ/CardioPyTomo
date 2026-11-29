@@ -91,3 +91,34 @@ def qsettings(tmp_path: Path) -> Any:
     from PySide6.QtCore import QSettings
 
     return QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+
+
+@pytest.fixture(scope="session")
+def phantom_session(phantom_study: Any) -> Any:
+    """A PipelineSession with every stage done on the 64^3 phantom (manual axial adjustment of +3°)."""
+    from cardiopytomo.core.models import MaskParams, ReconstructionParams, ReorientationParams
+    from cardiopytomo.core.pipeline import PipelineSession
+    from cardiopytomo.core.reconstructor import reconstruct_osem
+
+    study, _, _ = phantom_study
+    session = PipelineSession()
+    session.set_study(study)
+    session.set_reconstruction(
+        reconstruct_osem(study, ReconstructionParams(collimator_code="ME-LEHR", n_iters=2, n_subsets=8))
+    )
+    session.set_crop(session.suggest_crop().box)
+    session.set_mask(MaskParams(0.5, 1.01, largest_component=True))
+    session.reorient(ReorientationParams(method="principal_axis", axial_delta_deg=3.0))
+    return session
+
+
+@pytest.fixture
+def ui_env(qapp: Any) -> Any:
+    """(SessionState, TaskRunner) for testing tabs without the main window."""
+    from cardiopytomo.ui.state import SessionState
+    from cardiopytomo.workers.qt_workers import TaskRunner
+
+    runner = TaskRunner()
+    yield SessionState(), runner
+    runner.cancel()
+    runner.wait(10000)

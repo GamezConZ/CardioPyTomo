@@ -241,21 +241,25 @@ def export_tiff_stack(
     return ExportRecord("tiff", str(path), tuple(checks))
 
 
-def export_cardiac_tiffs(
-    views: CardiacViews, folder: str | Path, prefix: str = "cardiac"
-) -> list[ExportRecord]:
-    """One float32 TIFF stack per axis: ``<prefix>_SA.tif``, ``<prefix>_HLA.tif``, ``<prefix>_VLA.tif``."""
+def export_cardiac_tiffs(views: CardiacViews, folder: str | Path, prefix: str = "") -> list[ExportRecord]:
+    """One float32 TIFF stack per axis: ``EJEC_SA.tif``, ``ELV_VLA.tif``, ``ELH_HLA.tif`` (optionally prefixed).
+
+    The stacks are the reoriented values as they are: no interpolation and no display smoothing, ever.
+    """
     folder = Path(folder)
-    return [
-        export_tiff_stack(
-            stack,
-            folder / f"{prefix}_{name.upper()}.tif",
-            pixel_size_mm=views.pixel_size_mm[name],
-            slice_spacing_mm=views.slice_spacing_mm[name],
-            label=AXIS_LABELS[name],
+    records = []
+    for name, stack in views.stacks().items():
+        file_name = config.CARDIAC_AXIS_FILE_NAMES[name] + ".tif"
+        records.append(
+            export_tiff_stack(
+                stack,
+                folder / (f"{prefix}_{file_name}" if prefix else file_name),
+                pixel_size_mm=views.pixel_size_mm[name],
+                slice_spacing_mm=views.slice_spacing_mm[name],
+                label=f"{config.CARDIAC_AXIS_NAMES[name]} - {AXIS_LABELS[name]}",
+            )
         )
-        for name, stack in views.stacks().items()
-    ]
+    return records
 
 
 def lut_colormap(name: str) -> Any:
@@ -266,45 +270,60 @@ def lut_colormap(name: str) -> Any:
     return LinearSegmentedColormap.from_list(name, [(pos, tuple(c / 255 for c in rgb)) for pos, rgb in stops])
 
 
-def _informative_slices(stack: npt.NDArray[np.float32], count: int) -> list[int]:
-    """``count`` evenly spaced slices over those whose maximum exceeds half the stack's maximum.
+def mosaic_indices(
+    views: CardiacViews,
+    slice_indices: dict[str, Sequence[int]] | None = None,
+    slices_per_row: int = config.STRIP_SLICES_PER_ROW,
+) -> dict[str, list[int]]:
+    """Slices of each row: the given ones (valid only), else evenly spaced through the ventricle."""
+    from cardiopytomo.core.display import informative_indices
 
-    After reorientation the left ventricle is centred and is usually the hottest structure, so this picks slices
-    through it rather than through the whole body; when nothing qualifies, every slice is used.
-    """
-    peaks = stack.reshape(stack.shape[0], -1).max(axis=1)
-    useful = np.flatnonzero(peaks > 0.5 * peaks.max()) if peaks.max() > 0 else np.arange(stack.shape[0])
-    if useful.size == 0:
-        useful = np.arange(stack.shape[0])
-    return sorted({int(i) for i in np.linspace(useful[0], useful[-1], count).round()})
+    rows = {}
+    for name, stack in views.stacks().items():
+        if slice_indices and name in slice_indices:
+            rows[name] = [int(i) for i in slice_indices[name] if 0 <= int(i) < stack.shape[0]]
+        else:
+            rows[name] = informative_indices(stack, slices_per_row)
+    return rows
 
 
 def export_mosaic(
     views: CardiacViews,
     path: str | Path,
     *,
-    lut: str = config.DEFAULT_LUT,
-    slices_per_axis: int = 6,
+    lut: str = config.REVIEW_LUT,
+    slice_indices: dict[str, Sequence[int]] | None = None,
+    slices_per_row: int = config.STRIP_SLICES_PER_ROW,
+    smooth: bool = False,
+    levels: tuple[float, float] | None = None,
     parameters: dict[str, Any] | None = None,
     title: str = "",
-    slice_indices: dict[str, Sequence[int]] | None = None,
 ) -> ExportRecord:
-    """Writes a PNG or SVG summary: rows of SA, VLA and HLA slices (ASNC), a colour bar, parameters, disclaimer.
+    """Writes the review mosaic (PNG or SVG) in the visual standard of step 5 (CLAUDE.md §10).
+
+    Rows EJEC (SA), ELV (VLA) and ELH (HLA), in that order, each a strip of contiguous slices on pure black,
+    every tile labelled in its top-left corner (``"6 EJEC"``), one colour scale common to the three rows
+    (default 0 to the reoriented volume's maximum), a thin colour bar, the parameters and the disclaimer.
 
     Args:
         views: The cardiac views.
         path: Output file; its suffix (``.png`` or ``.svg``) chooses the format.
-        lut: LUT name from :data:`config.LUTS`.
-        slices_per_axis: Slices shown per axis.
+        lut: LUT name from :data:`config.LUTS` (default ``Cool``).
+        slice_indices: Slices per row (``"sa"``, ``"vla"``, ``"hla"``, 0-based); default: evenly spaced through
+            the ventricle.
+        slices_per_row: Number of slices per row when they are not given.
+        smooth: Visual smoothing (bicubic x :data:`config.DISPLAY_SMOOTH_FACTOR` per tile). Display only: it never
+            touches the quantitative exports.
+        levels: Common (low, high) of the colour scale; default ``(0, max)``.
         parameters: Key/value pairs printed under the images.
         title: Title line.
-        slice_indices: Slices to show per axis (``"sa"``, ``"hla"``, ``"vla"``); default: evenly spaced through
-            the hottest slices.
 
     Returns:
         ExportRecord: The file and the checks run on it.
     """
     from matplotlib.figure import Figure
+
+    from cardiopytomo.core.display import cardiac_strip
 
     path = Path(path)
     register_sensitive_path(path, "export file")
@@ -312,48 +331,76 @@ def export_mosaic(
         raise ValueError("The mosaic must be .png or .svg")
     path.parent.mkdir(parents=True, exist_ok=True)
     stacks = views.stacks()
-    vmax = max(float(s.max()) for s in stacks.values()) or 1.0
+    low, high = levels if levels is not None else (0.0, max(float(s.max()) for s in stacks.values()) or 1.0)
+    factor = config.DISPLAY_SMOOTH_FACTOR if smooth else 1
+    indices = mosaic_indices(views, slice_indices, slices_per_row)
+    strips = {name: cardiac_strip(stacks[name], indices[name], config.CARDIAC_AXIS_NAMES[name], smooth_factor=factor)
+              for name in stacks}  # fmt: skip
+    # physical size of each row (mm), so rows keep their real proportions on a common scale
+    widths_mm = {n: len(t) * views.pixel_size_mm[n][1] * stacks[n].shape[2] for n, (_, t) in strips.items()}
+    heights_mm = {n: views.pixel_size_mm[n][0] * stacks[n].shape[1] for n in stacks}
+    width_mm = max(max(widths_mm.values()), 1e-6)
+    total_mm = sum(heights_mm.values())
+    fig_width = 12.0
+    image_height = fig_width * 0.9 * total_mm / width_mm
+    header, footer = 0.55, 0.55
+    figure = Figure(figsize=(fig_width, image_height + header + footer), facecolor="black")
     cmap = lut_colormap(lut)
-    figure = Figure(figsize=(2.0 * slices_per_axis + 2.0, 7.6), facecolor="black")
-    axes = figure.subplots(3, slices_per_axis, squeeze=False)
     image = None
-    for row, (name, stack) in enumerate(stacks.items()):
-        if slice_indices and name in slice_indices:
-            indices = [int(i) for i in slice_indices[name] if 0 <= int(i) < stack.shape[0]][:slices_per_axis]
-        else:
-            indices = _informative_slices(stack, slices_per_axis)
-        row_mm, col_mm = views.pixel_size_mm[name]
-        for col in range(slices_per_axis):
-            ax = axes[row][col]
-            ax.set_axis_off()
-            if col >= len(indices):
-                continue
-            image = ax.imshow(stack[indices[col]], cmap=cmap, vmin=0, vmax=vmax, aspect=row_mm / col_mm)
-            ax.set_title(f"{name.upper()} {indices[col]}", color="white", fontsize=8)
-        labels = views.orientation.get(name)
-        if labels and indices:
-            axes[row][0].text(
-                -0.08,
-                0.5,
-                f"{name.upper()}  {labels['order']}\n↑ {labels['top']}  ↓ {labels['bottom']}\n"
-                f"← {labels['left']}  → {labels['right']}",
-                transform=axes[row][0].transAxes,
-                color="white",
-                fontsize=7,
-                ha="right",
-                va="center",
+    y = footer
+    for name in reversed(list(stacks)):  # matplotlib's y grows upwards: draw ELH first, EJEC on top
+        composite, tiles = strips[name]
+        height = image_height * heights_mm[name] / total_mm
+        width = fig_width * 0.9 * widths_mm[name] / width_mm
+        ax = figure.add_axes(
+            (0.0, y / figure.get_figheight(), width / fig_width, height / figure.get_figheight())
+        )
+        ax.set_facecolor("black")
+        ax.set_axis_off()
+        if tiles:
+            rows, cols = stacks[name].shape[1], stacks[name].shape[2]
+            image = ax.imshow(
+                composite,
+                cmap=cmap,
+                vmin=low,
+                vmax=high,
+                interpolation="nearest",
+                extent=(0, cols * len(tiles), rows, 0),
+                aspect="auto",
             )
+            for tile in tiles:
+                ax.text(tile.x0 + 0.4, 0.4, tile.label, color="white", fontsize=6.5, ha="left", va="top")
+        y += height
     if image is not None:
-        bar = figure.colorbar(image, ax=axes, fraction=0.02, pad=0.01)
-        bar.ax.tick_params(colors="white", labelsize=7)
-    figure.suptitle(f"{title or config.APP_NAME}\n{config.DISCLAIMER}", color="white", fontsize=10)
-    if parameters:
-        text = "   ".join(f"{key}: {value}" for key, value in parameters.items())
-        figure.text(0.01, 0.01, text, color="white", fontsize=7, wrap=True)
-    figure.savefig(path, dpi=150, facecolor=figure.get_facecolor())
+        bar_ax = figure.add_axes(
+            (0.925, footer / figure.get_figheight(), 0.012, image_height / figure.get_figheight())
+        )
+        bar = figure.colorbar(image, cax=bar_ax)
+        bar.ax.tick_params(colors="white", labelsize=6)
+        bar.outline.set_edgecolor("white")
+    figure.text(
+        0.01, 1 - 0.1 / figure.get_figheight(), title or config.APP_NAME, color="white", fontsize=9, va="top"
+    )
+    figure.text(
+        0.01, 1 - 0.32 / figure.get_figheight(), config.DISCLAIMER, color="#fdba74", fontsize=7.5, va="top"
+    )
+    details = dict(parameters or {})
+    details.setdefault("LUT", lut)
+    details.setdefault("suavizado visual", "sí" if smooth else "no")
+    figure.text(
+        0.01, 0.12 / figure.get_figheight(), "   ".join(f"{k}: {v}" for k, v in details.items()),
+        color="white", fontsize=6.5, va="bottom",
+    )  # fmt: skip
+    figure.savefig(path, dpi=200, facecolor="black")
     checks: list[tuple[str, str]] = []
     _check(checks, "file", path.is_file() and path.stat().st_size > 0, f"{path.stat().st_size} bytes")
-    logger.info("Mosaic written: %s, LUT %s", path.suffix.lstrip(".").upper(), lut)
+    logger.info(
+        "Mosaic written: %s, LUT %s, rows EJEC/ELV/ELH with %s slices, smoothing %s",
+        path.suffix.lstrip(".").upper(),
+        lut,
+        [len(indices[n]) for n in stacks],
+        "on" if smooth else "off",
+    )
     logger.debug("Mosaic file: %s", path)
     return ExportRecord("mosaic", str(path), tuple(checks))
 

@@ -108,7 +108,7 @@ DEFAULT_SAGITTAL_ANGLE_SEARCH: Final[tuple[float, float, int]] = (335.0, 355.0, 
 DEFAULT_CIRCULAR_MASK_RADIUS: Final = 10  # voxels, ``cardiac_spect.masking``
 
 ANGLE_METHODS: Final[tuple[str, ...]] = ("tutorial", "principal_axis")
-DEFAULT_ANGLE_METHOD: Final = "tutorial"
+DEFAULT_ANGLE_METHOD: Final = "principal_axis"
 """``tutorial``: PyTomography's ``get_angle`` on 2D mask slices within the ranges above (exact replication).
 ``principal_axis``: experimental 3D estimate of the apex direction (see core/reorienter.py)."""
 PRINCIPAL_AXIS_MIN_ANISOTROPY: Final = 1.5
@@ -138,8 +138,30 @@ LUTS: Final[dict[str, tuple[ColorStop, ...]]] = {
         (0.8, (255, 0, 0)),
         (1.0, (255, 255, 255)),
     ),
+    # Nuclear cardiology "Cool" (QGS style): black -> dark green/teal -> blue/violet -> magenta -> orange -> yellow
+    "Cool": (
+        (0.0, (0, 0, 0)),
+        (0.14, (0, 70, 60)),
+        (0.28, (0, 110, 140)),
+        (0.42, (40, 60, 200)),
+        (0.56, (120, 40, 200)),
+        (0.70, (210, 40, 170)),
+        (0.84, (255, 130, 20)),
+        (1.0, (255, 235, 0)),
+    ),
 }
 DEFAULT_LUT: Final = "Grayscale"
+REVIEW_LUT: Final = "Cool"
+"""Default LUT of step 5 (review strip) and of the exported mosaic."""
+DISPLAY_SMOOTH_FACTOR: Final = 4
+"""Visual smoothing: bicubic upsampling factor of displayed images (screen and mosaic only, never exports)."""
+
+# ----------------------------------------------------------------------------- cardiac axes (step 5)
+CARDIAC_AXIS_NAMES: Final[dict[str, str]] = {"sa": "EJEC", "vla": "ELV", "hla": "ELH"}
+"""Spanish names: Eje Corto (SA), Eje Largo Vertical (VLA), Eje Largo Horizontal (HLA)."""
+CARDIAC_AXIS_FILE_NAMES: Final[dict[str, str]] = {"sa": "EJEC_SA", "vla": "ELV_VLA", "hla": "ELH_HLA"}
+STRIP_SLICES_PER_ROW: Final = 10
+"""Default number of slices per row of the review strip and the mosaic (8 to 12 recommended)."""
 THEMES: Final[tuple[str, ...]] = ("light", "dark")
 
 # ----------------------------------------------------------------------------- export and audit

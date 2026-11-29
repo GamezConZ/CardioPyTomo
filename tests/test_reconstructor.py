@@ -165,3 +165,10 @@ def test_cuda_reconstruction_returns_cpu_numpy(small_study: Any) -> None:  # pra
     assert result.device.startswith("cuda") and isinstance(result.volume.array, np.ndarray)
     cpu = reconstruct_osem(study, FAST).volume.array
     assert np.allclose(result.volume.array, cpu, rtol=1e-3, atol=1e-3 * cpu.max())
+
+
+def test_valid_subset_counts() -> None:
+    from cardiopytomo.core.reconstructor import valid_subset_counts
+
+    assert valid_subset_counts(32) == [1, 2, 4, 8, 16, 32]
+    assert valid_subset_counts(30) == [1, 2, 3, 5, 6, 10, 15, 30]

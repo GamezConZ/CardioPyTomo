@@ -94,6 +94,11 @@ def build_psf(params: ReconstructionParams, photon_energy_kev: float) -> tuple[A
     return psf_meta, info
 
 
+def valid_subset_counts(n_views: int) -> list[int]:
+    """Subset counts that split ``n_views`` into equal subsets (divisors), e.g. 1, 2, 4, 8, 16, 32 for 32 views."""
+    return [d for d in range(1, n_views + 1) if n_views % d == 0]
+
+
 def effective_radii(study: ProjectionStudy, params: ReconstructionParams) -> npt.NDArray[np.float64]:
     """Radii used for the reconstruction: the manual override if given, else the study's (possibly filled)."""
     if params.ror_override_mm is not None:

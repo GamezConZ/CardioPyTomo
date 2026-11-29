@@ -336,3 +336,67 @@ def test_small_handle_drags_give_small_monotonic_angle_changes(qapp: Any) -> Non
     assert np.all(np.sign(steps) == np.sign(steps[0]))  # monotonic
     assert np.all(np.abs(np.degrees(steps)) < 4.0) and np.all(np.abs(np.degrees(steps)) > 0.5)  # small, real
     widget.close()
+
+
+def _overlay_geometry(widget: SliceViewer) -> dict[str, tuple[float, ...]]:
+    """Scene geometry of the image and every overlay."""
+    rect = _image_scene_rect(widget)
+    roi = widget.crop_overlay.roi.mapRectToScene(widget.crop_overlay.roi.boundingRect())
+    handle = widget.arrow.handle.mapToScene(widget.arrow.handle.boundingRect().center())
+    return {
+        "image": (rect.x(), rect.y(), rect.width(), rect.height()),
+        "vline": _scene_point(widget, widget.crosshair.vline.value(), 0)[:1],
+        "hline": _scene_point(widget, 0, widget.crosshair.hline.value())[1:],
+        "crop": (roi.x(), roi.y(), roi.width(), roi.height()),
+        "arrow": (handle.x(), handle.y()),
+    }
+
+
+@pytest.mark.parametrize("plane", ["axial", "coronal"])
+def test_visual_smoothing_keeps_every_overlay_in_place(qapp: Any, plane: str) -> None:
+    """Toggling the smoothing (x4 upsampling with inverse scale) moves nothing on screen."""
+    widget = _shown(qapp, VOLUME, plane)
+    widget.set_crosshair((12, 20, 25), follow_slice=True)
+    widget.set_crop_box(CropBox((5, 30), (6, 40), (8, 28)))
+    widget.set_arrow_angle(57.0)
+    process_events(0.05)
+    before = _overlay_geometry(widget)
+    image_before = widget.image_rect()
+    widget.set_display_smoothing(True)
+    process_events(0.05)
+    assert widget.display_smoothing and widget.image.image.shape[0] == 4 * widget.current_image().shape[0]
+    on = _overlay_geometry(widget)
+    widget.set_display_smoothing(False)
+    process_events(0.05)
+    off = _overlay_geometry(widget)
+    for name in before:
+        assert on[name] == pytest.approx(before[name], abs=0.01), name
+        assert off[name] == pytest.approx(before[name], abs=0.01), name
+    assert widget.image_rect() == pytest.approx(image_before)
+    assert widget.describe_pixel(3, 4) == SliceViewer.describe_pixel(
+        widget, 3, 4
+    )  # readout in original pixels
+    widget.close()
+
+
+def test_smoothing_survives_slice_and_volume_changes(qapp: Any) -> None:
+    widget = _shown(qapp, VOLUME, "axial")
+    widget.set_display_smoothing(True)
+    widget.set_slice(widget.slice_index + 3)
+    assert widget.image.image.shape == (4 * SHAPE[1], 4 * SHAPE[0])
+    widget.set_volume(np.ones((20, 16, 12), np.float32), (5.31,) * 3, "axial")
+    assert widget.image_rect() == pytest.approx((0, 0, 20, 16)) and widget.image.image.shape == (64, 80)
+    widget.close()
+
+
+def test_reset_returns_to_the_default_window_not_the_hot_maximum(qapp: Any) -> None:
+    volume = np.ones((30, 30, 30), np.float32) * 5
+    volume[0, 0, :] = 300.0  # hot extracardiac focus
+    widget = SliceViewer()
+    widget.set_volume(volume, (5.0,) * 3, "axial")
+    assert widget.levels == widget.default_levels and widget.default_levels[1] < 300.0
+    widget.set_default_levels(0, 42)
+    assert widget.levels == (0.0, 42.0)
+    widget.set_levels(1, 2)
+    widget.reset_view()
+    assert widget.levels == (0.0, 42.0)

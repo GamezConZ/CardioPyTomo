@@ -35,12 +35,14 @@ from cardiopytomo.core.display import (
     PLANES,
     PlaneSpec,
     crop_to_display,
+    default_window,
     display_to_crop,
     display_to_voxel,
     pixel_size_mm,
     plane_image,
     plane_shape,
     stack_spec,
+    upsample_for_display,
     voxel_to_display,
 )
 from cardiopytomo.core.models import CropBox
@@ -114,11 +116,13 @@ class SliceViewer(QWidget):
         self._voxel_size: tuple[float, float, float] = (1.0, 1.0, 1.0)
         self._index = 0
         self._data_range = (0.0, 1.0)
+        self._default_levels = (0.0, 1.0)
         self._levels = (0.0, 1.0)
         self._lut = config.DEFAULT_LUT
         self._mask: npt.NDArray | None = None
         self._crop: CropBox | None = None
         self._crosshair_voxel: tuple[int, int, int] | None = None
+        self._smooth_factor = 1
 
         self.title_label = QLabel(title)
         self.title_label.setStyleSheet("font-weight: bold;")
@@ -250,6 +254,7 @@ class SliceViewer(QWidget):
         low = float(min(0.0, finite.min())) if finite.size else 0.0
         high = float(finite.max()) if finite.size else 1.0
         self._data_range = (low, high if high > low else low + 1.0)
+        self._default_levels = default_window(array)
         self._index = min(max(n // 2 if slice_index is None else slice_index, 0), n - 1)
         for widget in (self.slider, self.slice_spin):
             widget.blockSignals(True)
@@ -260,10 +265,6 @@ class SliceViewer(QWidget):
         self.viewbox.setAspectLocked(True, ratio=col_mm / row_mm)
         self._set_controls_enabled(True)
         self._refresh()
-        # Data coordinates = image pixels: pixel (row, col) covers [col, col + 1) x [row, row + 1). Overlays and
-        # labels use the same system, so the image must keep an identity transform (never ImageItem.setRect:
-        # before the first setImage it scales by the new size, e.g. 64x, and collapses every overlay).
-        self.image.setTransform(QTransform())
         self.arrow.configure(self._spec, array.shape)
         self._place_edge_labels(rows, cols)
         if reset:
@@ -317,6 +318,19 @@ class SliceViewer(QWidget):
         self.sigSliceChanged.emit(index)
 
     # ------------------------------------------------------------------ display
+    def set_display_smoothing(self, enabled: bool, factor: int = config.DISPLAY_SMOOTH_FACTOR) -> None:
+        """Visual smoothing: shows the slice upsampled (bicubic) by ``factor`` and scaled by ``1 / factor``.
+
+        Display only: the data, the readout and every overlay keep their pixel coordinates.
+        """
+        self._smooth_factor = max(1, int(factor)) if enabled else 1
+        self._refresh()
+
+    @property
+    def display_smoothing(self) -> bool:
+        """True when the visual smoothing is on."""
+        return self._smooth_factor > 1
+
     def set_lut(self, name: str) -> None:
         """Applies a LUT of :data:`config.LUTS`."""
         if name not in config.LUTS:
@@ -343,9 +357,20 @@ class SliceViewer(QWidget):
         level = (low + high) / 2 + dy * LEVEL_SENSITIVITY * (self._data_range[1] - self._data_range[0])
         self.set_levels(level - width / 2, level + width / 2)
 
+    def set_default_levels(self, low: float, high: float, *, apply: bool = True) -> None:
+        """Window that the reset (button, ``R``, double click) returns to; applied at once by default."""
+        self._default_levels = (float(low), float(high) if high > low else float(low) + 1.0)
+        if apply:
+            self.set_levels(*self._default_levels)
+
+    @property
+    def default_levels(self) -> tuple[float, float]:
+        """Window of the reset: the 99.5th percentile of the positive values unless set."""
+        return self._default_levels
+
     def reset_view(self) -> None:
-        """Default window/level (data range) and zoom (whole image)."""
-        self.set_levels(*self._data_range)
+        """Default window/level and zoom (whole image)."""
+        self.set_levels(*self._default_levels)
         self.viewbox.autoRange(items=[self.image])
 
     # ------------------------------------------------------------------ overlays
@@ -418,9 +443,18 @@ class SliceViewer(QWidget):
         image = self.current_image()
         if image is None:
             return
-        self.image.setImage(
-            np.ascontiguousarray(image, dtype=np.float32), autoLevels=False, levels=self._levels
+        factor = self._smooth_factor
+        shown = (
+            upsample_for_display(image, factor)
+            if factor > 1
+            else np.ascontiguousarray(image, dtype=np.float32)
         )
+        self.image.setImage(shown, autoLevels=False, levels=self._levels)
+        # Data coordinates = image pixels: pixel (row, col) covers [col, col + 1) x [row, row + 1); overlays and
+        # labels use the same system. The transform is set explicitly on every refresh: identity, or 1 / factor
+        # for the smoothed image (never ImageItem.setRect, which scaled the first image 64x and collapsed every
+        # overlay into a corner).
+        self.image.setTransform(QTransform.fromScale(1.0 / factor, 1.0 / factor))
         self.image.setColorMap(lut_colormap(self._lut))
         self._refresh_mask()
         self._refresh_crop_activity()

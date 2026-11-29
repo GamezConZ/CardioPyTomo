@@ -99,7 +99,16 @@ def test_tiff_keeps_float32_values(tmp_path: Path) -> None:
 def test_cardiac_tiffs_and_mosaics(volume: VolumeData, tmp_path: Path) -> None:
     views = cardiac_views(VolumeData(volume.array, volume.grid, source="reoriented"))
     records = export_cardiac_tiffs(views, tmp_path, prefix="study")
-    assert [Path(r.path).name for r in records] == ["study_SA.tif", "study_VLA.tif", "study_HLA.tif"]
+    assert [Path(r.path).name for r in records] == [
+        "study_EJEC_SA.tif",
+        "study_ELV_VLA.tif",
+        "study_ELH_HLA.tif",
+    ]
+    assert [Path(r.path).name for r in export_cardiac_tiffs(views, tmp_path / "plain")] == [
+        "EJEC_SA.tif",
+        "ELV_VLA.tif",
+        "ELH_HLA.tif",
+    ]
     for suffix in (".png", ".svg"):
         mosaic = export_mosaic(
             views,

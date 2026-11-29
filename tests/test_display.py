@@ -101,3 +101,81 @@ def test_arrow_on_screen_matches_plot_arrow_on_the_natural_slice(spec: PlaneSpec
     origin_row, origin_col = arrow_origin_display(spec, SHAPE)
     drow, dcol = display_direction_from_arrow_angle(spec, angle)
     assert (tip_row - origin_row, tip_col - origin_col) == pytest.approx((6 * drow, 6 * dcol), abs=1e-9)
+
+
+# ---------------------------------------------------------------------------------------------- Phase 3
+from cardiopytomo.core.display import (  # noqa: E402
+    acquisition_order,
+    cardiac_strip,
+    informative_indices,
+    projection_stack,
+    sinogram_stack,
+    strip_indices,
+    strip_range,
+    upsample_for_display,
+)
+
+
+def test_upsampling_keeps_extent_values_and_range() -> None:
+    image = np.zeros((8, 10), np.float32)
+    image[2:6, 3:7] = 10
+    up = upsample_for_display(image, 4)
+    assert up.shape == (32, 40) and up.min() >= 0 and up.max() <= 10
+    assert np.allclose(up.reshape(8, 4, 10, 4).mean(axis=(1, 3)).sum(), image.sum(), rtol=0.05)
+    constant = np.full((5, 6), 3.5, np.float32)
+    assert np.allclose(upsample_for_display(constant, 4), 3.5)
+    # edges aligned: the centre of mass of a symmetric blob does not move (no half-pixel shift)
+    yy, xx = np.indices(up.shape)
+    centre = ((yy * up).sum() / up.sum(), (xx * up).sum() / up.sum())
+    assert centre == pytest.approx((4 * 4 - 0.5, 5 * 4 - 0.5), abs=0.05)
+    assert np.array_equal(upsample_for_display(image, 1), image)
+
+
+def test_strip_composition_and_labels() -> None:
+    stack = np.arange(5 * 3 * 4, dtype=np.float32).reshape(5, 3, 4)
+    composite, tiles = cardiac_strip(stack, [0, 2, 4], "EJEC")
+    assert composite.shape == (3, 12)
+    assert np.array_equal(composite[:, 4:8], stack[2])
+    assert [t.label for t in tiles] == ["1 EJEC", "3 EJEC", "5 EJEC"] and [t.x0 for t in tiles] == [0, 4, 8]
+    smooth, tiles_smooth = cardiac_strip(stack, [0, 2, 4], "EJEC", smooth_factor=4)
+    assert smooth.shape == (12, 48) and tiles_smooth == tiles  # tile geometry stays in original pixels
+    assert strip_indices(20, 3, 15, 4) == [3, 7, 11, 15] and strip_indices(10, 8, 2, 3) == [2, 5, 8]
+    assert strip_indices(10, -5, 99, 5) == [0, 5]
+    assert strip_range([3, 7, 11, 15]) == (3, 15, 4)
+
+
+def test_informative_indices_cover_the_ventricle() -> None:
+    stack = np.zeros((30, 4, 4), np.float32)
+    stack[10:21] = 1.0
+    stack[0] = 0.2
+    indices = informative_indices(stack, 6)
+    assert indices[0] == 10 and indices[-1] == 20 and len(indices) == 6
+
+
+def test_projection_stacks_and_acquisition_order() -> None:
+    from cardiopytomo.core.dicom_loader import nm_view_angles
+
+    beta_acq = nm_view_angles(225, 5.625, 32, "CW")
+    sorted_beta = np.sort(beta_acq)
+    order = acquisition_order(sorted_beta, (225.0,), 5.625, 32, "CW")
+    assert np.allclose(
+        sorted_beta[order], beta_acq
+    )  # acquisition order recovered: 45 -> 0 -> 354.4 ... 230.6
+    assert np.array_equal(acquisition_order(sorted_beta, (10.0,), 3.0, 32, "CW"), np.arange(32))  # mismatch
+    projections = np.random.default_rng(1).random((32, 6, 5))  # [θ, r, z]
+    images = projection_stack(projections, order)
+    assert images.shape == (32, 5, 6) and np.array_equal(images[0], projections[order[0]].T[::-1])
+    sinograms = sinogram_stack(projections, order)
+    assert sinograms.shape == (5, 32, 6) and np.array_equal(sinograms[0], projections[order][:, :, -1])
+
+
+def test_default_window_ignores_a_small_hot_focus() -> None:
+    from cardiopytomo.core.display import default_window
+
+    volume = np.zeros((40, 40, 40), np.float32)
+    volume[10:30, 10:30, 10:30] = np.linspace(1, 10, 20)[None, None, :]  # "myocardium" up to 10
+    volume[2, 2, 2:6] = 60.0  # tiny focus 6x hotter
+    low, high = default_window(volume)
+    assert low == 0.0 and 9.0 <= high < 60.0
+    assert default_window(np.zeros((3, 3))) == (0.0, 1.0)
+    assert default_window(np.array([-5.0, -1.0])) == (-5.0, -1.0)

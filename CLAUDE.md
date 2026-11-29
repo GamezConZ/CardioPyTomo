@@ -45,7 +45,8 @@ Repositorio privado: https://github.com/GamezConZ/CardioPyTomo (rama `main`, rem
 | 0 | Fundación: repo, entorno, verificación de API, documentación, esqueleto, tests de contrato | ✅ 2026-11-29 |
 | 1 | `core/` completo + suite pytest end-to-end con el fantoma sintético y el mock Mediso | ✅ 2026-11-29 |
 | 2 | UI base: `main_window`, consola de logs, `qt_workers`, `slice_viewer` con overlays, autodiagnóstico | ✅ 2026-11-29 |
-| 3 | Pestañas 1–5 conectadas a `core/` (recorte, ángulos manuales, SA/HLA/VLA, exportación, receta JSON) | pendiente |
+| 3A | `core/pipeline.py`, tira EJEC/ELV/ELH, triplanar, informe de carga, Pasos 1–3 | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
+| 3B | Pasos 4–5, receta JSON (guardar / importar / ejecutar), flujo completo | pendiente |
 | 4 | PyInstaller, AppImage, Inno Setup, `ci.yml` y `release.yml` | pendiente |
 
 Actualiza esta tabla al cerrar cada fase.
@@ -60,7 +61,7 @@ Actualiza esta tabla al cerrar cada fase.
 - Usa siempre el intérprete del venv:
 
 ```bash
-.venv/bin/python -m pytest                       # suite completa (~33 s, 279 tests, GUI offscreen incluida)
+.venv/bin/python -m pytest                       # suite completa (~44 s, 327 tests, GUI offscreen incluida)
 .venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~13 s)
 .venv/bin/python -m pytest -m gui                # solo tests de interfaz (offscreen)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
@@ -106,6 +107,7 @@ core/
   display.py           planos radiológicos, píxel <-> vóxel, cajas de recorte, ángulo de flecha pantalla <-> rotate_object
   privacy.py           registro de rutas sensibles y redact() (nada de rutas por encima de DEBUG)
   diagnostics.py       run_self_test(): fantoma -> OSEM -> reorientación -> exportaciones (UI y --self-test)
+  pipeline.py          PipelineSession (etapas, invalidación en cascada, manifiesto, export(), run_recipe)
 
 ui/
   __init__.py          pg.setConfigOptions(useOpenGL=False, imageAxisOrder="row-major")
@@ -116,7 +118,10 @@ ui/
   widgets/slice_viewer.py  ClinicalViewBox + SliceViewer
   widgets/overlays.py      crosshair, máscara, caja de recorte, flecha del ápex, ViewerGroup, bind_angle_spinbox
   widgets/log_console.py   consola técnica con filtro de nivel, copiar/guardar/limpiar
-  tabs/                provisionales hasta la Fase 3
+  widgets/triplanar.py     3 planos sincronizados (crosshair, recorte, máscara, LUT y niveles comunes)
+  widgets/cardiac_strip.py tira EJEC/ELV/ELH (Paso 5): cuadros contiguos, etiquetas, escala común, suavizado
+  widgets/report_panel.py  informe de carga legible con insignias (fallback, ROR, FFS/HFS, intensidades)
+  tabs/                Pasos 1–3 completos (bloque 3A); 4–5 provisionales hasta el bloque 3B
 workers/qt_workers.py  TaskSignals, CoreTask (QRunnable), TaskRunner (pool de 1 hilo, cancelación, busy)
 ```
 
@@ -296,6 +301,14 @@ lleva estas etiquetas para la UI y el mosaico.
     2026-11-29). La relación de aspecto en mm la da `ViewBox.setAspectLocked(ratio=col_mm/row_mm)`.
   - Los tests de la UI deben comprobar también la **geometría en pantalla** (coordenadas de escena), no solo las
     coordenadas de datos: `test_slice_viewer.py` lo hace para etiquetas, flecha y arrastres.
+  - **Suavizado visual:** `set_display_smoothing()` amplía la imagen ×4 con `upsample_for_display` y le aplica la
+    escala inversa (los overlays no se mueven, verificado en pantalla). Solo existe en la visualización y en el
+    mosaico; las funciones de exportación cuantitativa no tienen parámetro de suavizado (test en `test_pipeline`).
+  - **Ventana por defecto:** del mínimo (o 0) al percentil 99.5 de los valores positivos (`display.default_window`),
+    porque los focos extracardíacos pueden ser 6 veces el miocardio. El Paso 3 ajusta la ventana al máximo dentro
+    del recorte sugerido. La tira del Paso 5 usa la escala común 0 → máximo del volumen reorientado (QGS).
+  - **Estado:** las pestañas reciben `(SessionState, TaskRunner)`. Toda mutación pasa por `SessionState`, que emite
+    una señal por etapa e `invalidated` con lo descartado; la ventana habilita cada pestaña según sus entradas.
   - Tests GUI sin `pytest-qt`: `tests/qt_helpers.py` (`wait_until`, `SignalRecorder`), fixture `qapp`
     offscreen y `qsettings` en un INI temporal (nunca las preferencias reales del usuario).
 
@@ -432,3 +445,53 @@ Estudio Mediso Nucline / InterViewXP, FFS, en `local_data/` (nunca se versiona; 
 - ~~Vistas ASNC~~ y ~~validación de los volteos Mediso~~: cerrados el 2026-11-29 (§5 y §8).
 - **GPU:** el test CUDA se salta con la torch CPU del `.venv`; ejecutarlo con `requirements-cuda.txt` en la
   RTX 3050 antes de la Fase 4.
+
+## 10. Requisitos de la Fase 3 (usuario, 2026-11-29)
+
+### Estándar visual del Paso 5 y del mosaico exportado
+
+- **Filas, en este orden y con nombres en español:**
+  1. **EJEC (SA):** ápex → base, anterior arriba, septo a la izquierda.
+  2. **ELV (VLA):** septal → lateral, anterior arriba, ápex a la derecha.
+  3. **ELH (HLA):** inferior → anterior, ápex arriba, septo a la izquierda.
+
+  Las orientaciones son las ASNC de `reorienter.cardiac_views` (§5).
+- **LUT clínico `Cool` (estilo QGS):** negro → verde/turquesa oscuro → azul/violeta → magenta → naranja →
+  amarillo. Está disponible en todos los visores y es el predeterminado del Paso 5 y del mosaico PNG/SVG.
+- **Tira compacta:**
+  - Filas contiguas de cortes seleccionables (inicio, fin y paso; de 8 a 12 cortes por fila) sobre fondo negro
+    puro, sin márgenes entre cuadros.
+  - Cada cuadro lleva una etiqueta discreta en su esquina superior izquierda (`6 EJEC`, `20 ELV`, `17 ELH`).
+- **Suavizado visual (interpolación):**
+  - Casilla «Suavizado visual (interpolación)» que solo afecta a la pantalla y al mosaico PNG/SVG.
+  - Las exportaciones cuantitativas (DICOM, NIfTI, TIFF float32) **nunca** se interpolan ni cambian por esta
+    opción, y un test lo garantiza.
+
+### Requisitos por pestaña
+
+1. **Importación y QC:**
+   - Admite DICOM NM, un volumen ya reconstruido (DICOM/NIfTI, que salta el Paso 2) o el fantoma sintético.
+   - Muestra el `LoadReport` de forma legible: fallback, RadialPosition = 0, FFS/HFS y avisos de intensidad.
+   - Ofrece controles `flip_r`/`flip_z`, cine de proyecciones y sinograma.
+2. **Reconstrucción OSEM:**
+   - Sugiere `ME-LEHR` con Mediso + LEHR y destaca el ROR manual cuando la cabecera trae 0.
+   - Modos de colimador: preset, manual y sin PSF.
+   - Aviso visible si los subconjuntos no dividen las vistas, sugiriendo divisores (4, 8… para 32).
+   - Filtro gaussiano en mm y exportación de la reconstrucción transaxial cruda.
+3. **Triplanar, recorte y máscara:**
+   - Triplanar sincronizado con la caja de recorte ligada a `CropBox`.
+   - Botón «Sugerir recorte automático» (`suggest_crop`).
+   - Máscara semitransparente con umbral editable.
+4. **Reorientación:**
+   - `principal_axis` por defecto, con selector para `tutorial` o manual, e indicador de fiabilidad.
+   - Flechas A (axial desplazado) y S (plano x–z tras la rotación axial) enlazadas con spinboxes.
+   - Vista previa inmediata de EJEC/ELV/ELH y comparativa de la máscara circular.
+5. **Revisión y exportación:**
+   - Tira EJEC/ELV/ELH con selección de rango, LUT `Cool` y suavizado visual.
+   - Exportación seleccionable: DICOM, NIfTI, TIFF por eje, mosaico PNG/SVG y manifiesto.
+   - «Guardar receta JSON» habilitado y ciclo completo de recarga con «Importar receta JSON».
+
+### Mejora futura (v0.2), fuera de la Fase 3
+
+- **Filas dobles pareadas Stress / Rest sincronizadas** (mismo corte y misma escala en ambos estudios). En la
+  Fase 3 se trabaja con un estudio a la vez.

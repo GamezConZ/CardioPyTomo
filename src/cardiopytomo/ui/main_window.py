@@ -30,7 +30,7 @@ from cardiopytomo.core.models import Recipe
 from cardiopytomo.core.privacy import register_sensitive_path
 from cardiopytomo.ui.logging_bridge import LoggingSetup
 from cardiopytomo.ui.self_test import SelfTestDialog, TestViewerWindow
-from cardiopytomo.ui.state import SessionState
+from cardiopytomo.ui.state import STAGE_NAMES_ES, SessionState
 from cardiopytomo.ui.tabs import TAB_CLASSES
 from cardiopytomo.ui.theme import DISCLAIMER_STYLE, apply_theme
 from cardiopytomo.ui.widgets.log_console import LogConsole
@@ -62,7 +62,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 860)
 
         self.tabs = QTabWidget()
-        self.tab_widgets = [cls(self) for cls in TAB_CLASSES]
+        self.tab_widgets = [cls(self.state, self.runner, self) for cls in TAB_CLASSES]
         for widget in self.tab_widgets:
             self.tabs.addTab(widget, widget.title)
         self.setCentralWidget(self.tabs)
@@ -84,6 +84,16 @@ class MainWindow(QMainWindow):
         self.runner.task_started.connect(self._task_started)
         self.runner.busy_changed.connect(self._busy_changed)
         self.state.device_changed.connect(self._device_changed)
+        for signal in (
+            self.state.source_changed,
+            self.state.reconstruction_changed,
+            self.state.crop_changed,
+            self.state.mask_changed,
+            self.state.reorientation_changed,
+        ):
+            signal.connect(self.update_tab_gating)
+        self.state.invalidated.connect(self._invalidated)
+        self.update_tab_gating()
         self._restore_settings()
         logger.info("Main window ready (device %s)", self.state.device)
 
@@ -127,6 +137,16 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&Archivo")
+        import_tab = self.tab_widgets[0]
+        for text, slot in (
+            ("Abrir proyecciones DICOM…", import_tab._projections_dialog),
+            ("Abrir volumen reconstruido…", import_tab._volume_dialog),
+            ("Fantoma sintético (demo)", import_tab.load_phantom),
+        ):
+            action = QAction(text, self)
+            action.triggered.connect(slot)
+            file_menu.addAction(action)
+        file_menu.addSeparator()
         self.load_recipe_action = QAction("Importar receta JSON…", self)
         self.load_recipe_action.triggered.connect(self._load_recipe_dialog)
         self.save_recipe_action = QAction("Guardar receta JSON… (Fase 3)", self)
@@ -142,6 +162,11 @@ class MainWindow(QMainWindow):
         console_action = self.console_dock.toggleViewAction()
         console_action.setText("Consola técnica")
         view_menu.addAction(console_action)
+        self.smoothing_action = QAction("Suavizado visual (interpolación)", self, checkable=True)
+        self.smoothing_action.setToolTip("Solo pantalla y mosaico: nunca cambia DICOM, NIfTI ni TIFF")
+        self.smoothing_action.toggled.connect(lambda on: setattr(self.state, "display_smoothing", on))
+        self.state.smoothing_changed.connect(self.smoothing_action.setChecked)
+        view_menu.addAction(self.smoothing_action)
         view_menu.addSeparator()
         self.theme_actions: dict[str, QAction] = {}
         group = QActionGroup(self)
@@ -211,6 +236,27 @@ class MainWindow(QMainWindow):
         return self.test_viewer
 
     # ------------------------------------------------------------------ slots
+    def update_tab_gating(self) -> None:
+        """Enables each step when its inputs exist (going back is always possible)."""
+        pipeline = self.state.pipeline
+        enabled = [
+            True,
+            pipeline.study is not None,
+            pipeline.transaxial is not None,
+            pipeline.mask is not None,
+            pipeline.reorientation is not None,
+        ]
+        for index, flag in enumerate(enabled):
+            self.tabs.setTabEnabled(index, flag)
+        if pipeline.source_volume is not None:
+            self.tabs.setTabToolTip(1, "Volumen ya reconstruido: se salta el Paso 2")
+        else:
+            self.tabs.setTabToolTip(1, "")
+
+    def _invalidated(self, stages: list[str]) -> None:
+        names = ", ".join(STAGE_NAMES_ES.get(stage, stage) for stage in stages)
+        self.statusBar().showMessage(f"Se descartó: {names} (cambió un paso anterior)", 10000)
+
     def _device_selected(self, name: str) -> None:
         self.state.device = name
         self.settings.setValue("device", name)
