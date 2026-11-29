@@ -1,0 +1,15 @@
+# CardioPyTomo — PyTorch con CUDA (opcional, solo ejecución local con GPU NVIDIA; no se usa para empaquetar).
+#
+#   python -m pip install -r requirements-cuda.txt
+#   python -m pip install -e . --no-deps
+#   python -c "import torch; print(torch.cuda.is_available(), torch.version.cuda)"
+#
+# torch 2.15.0+cu132 requiere un driver NVIDIA compatible con CUDA 13.2 (ver "CUDA Version" en nvidia-smi).
+# Con drivers más antiguos, usa en su lugar uno de estos índices (verificados 2026-11-29):
+#   https://download.pytorch.org/whl/cu130  -> torch==2.14.1+cu130
+#   https://download.pytorch.org/whl/cu126  -> torch==2.14.1+cu126
+#
+--extra-index-url https://download.pytorch.org/whl/cu132
+torch==2.15.0+cu132
+
+-r requirements-common.txt

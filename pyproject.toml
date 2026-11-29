@@ -1,0 +1,123 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cardiopytomo"
+dynamic = ["version"]
+description = "Experimental desktop GUI for SPECT reconstruction and cardiac reorientation built on PyTomography. RESEARCH USE ONLY - NOT FOR CLINICAL DIAGNOSIS."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "GamezConZ" }]
+keywords = ["SPECT", "nuclear medicine", "myocardial perfusion", "cardiac reorientation", "PyTomography", "OSEM"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Environment :: X11 Applications :: Qt",
+    "Private :: Do Not Upload",
+]
+# Rangos compatibles. Los pins exactos y verificados están en requirements-*.txt.
+# torch se instala ANTES desde el índice de PyTorch (CPU o CUDA) vía requirements-cpu/cuda.txt.
+dependencies = [
+    "pytomography>=4.0,<4.1",
+    "torch>=2.4",
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "pydicom>=3.0",
+    "SimpleITK>=2.4",
+    "nibabel>=5.1",
+    "tifffile>=2024.1",
+    "matplotlib>=3.8",
+    "PySide6-Essentials>=6.7",
+    "pyqtgraph>=0.13.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.15"]
+build = ["pyinstaller>=6.10"]
+
+[project.urls]
+Homepage = "https://github.com/GamezConZ/CardioPyTomo"
+Repository = "https://github.com/GamezConZ/CardioPyTomo.git"
+Issues = "https://github.com/GamezConZ/CardioPyTomo/issues"
+
+[project.gui-scripts]
+cardiopytomo = "cardiopytomo.main:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "cardiopytomo.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "NPY",  # numpy-specific
+    "RUF",  # ruff-specific
+    "D",    # pydocstyle (Google convention)
+    "TID",  # tidy imports: bans Qt in core/ and config.py
+]
+ignore = [
+    "D105",    # docstrings on magic methods
+    "D107",    # __init__ is documented in the class docstring
+    "RUF001",  # Greek letters / em dashes are intended in scientific text
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["cardiopytomo"]
+
+# Arquitectura: core/ y config.py NO pueden importar Qt. Sólo ui/, workers/, main.py y tests/ pueden.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"PySide6".msg = "Qt is forbidden here: core/ and config.py must stay Qt-free (use workers/ or ui/)."
+"shiboken6".msg = "Qt is forbidden here: core/ and config.py must stay Qt-free (use workers/ or ui/)."
+"pyqtgraph".msg = "Qt is forbidden here: core/ and config.py must stay Qt-free (use workers/ or ui/)."
+"PyQt5".msg = "Use PySide6, and only in ui/ or workers/."
+"PyQt6".msg = "Use PySide6, and only in ui/ or workers/."
+
+[tool.ruff.lint.per-file-ignores]
+"src/cardiopytomo/ui/**" = ["TID251"]
+"src/cardiopytomo/workers/**" = ["TID251"]
+"src/cardiopytomo/main.py" = ["TID251"]
+"tests/**" = ["TID251", "D"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+# -------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: long-running tests (full OSEM reconstructions)",
+    "gui: tests that need a Qt QApplication (QT_QPA_PLATFORM=offscreen)",
+    "realdata: tests that need the PyTomography 'SPECT/Tc99m-Cardiac' dataset in local_data/ (skipped if absent)",
+]

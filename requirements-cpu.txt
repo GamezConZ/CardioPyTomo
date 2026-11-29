@@ -1,0 +1,9 @@
+# CardioPyTomo — PyTorch CPU (por defecto: desarrollo, CI y empaquetado portable AppImage/Windows).
+#
+#   python -m pip install -r requirements-cpu.txt
+#   python -m pip install -e . --no-deps
+#
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+
+-r requirements-common.txt

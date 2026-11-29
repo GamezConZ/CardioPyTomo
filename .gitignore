@@ -1,0 +1,71 @@
+# =====================================================================
+# CardioPyTomo — .gitignore
+# Regla de oro: NUNCA versionar datos médicos, exportaciones ni binarios.
+# =====================================================================
+
+# --- Entornos virtuales y cachés de Python ---------------------------
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# --- Datos médicos y locales (NUNCA versionar) -----------------------
+# Muchos DICOM no tienen extensión: guarda siempre los datos reales en local_data/.
+local_data/
+pytomography_data/
+*.dcm
+*.DCM
+*.dicom
+*.ima
+*.IMA
+*.nii
+*.NII
+*.nii.gz
+*.NII.GZ
+*.nrrd
+*.nhdr
+*.mha
+*.mhd
+*.hdr
+*.img
+DICOMDIR
+
+# --- Exportaciones de la aplicación ----------------------------------
+*.tif
+*.tiff
+pipeline_manifest.json
+exports/
+outputs/
+
+# --- Builds y binarios de empaquetado --------------------------------
+build/
+dist/
+*.AppImage
+AppDir/
+squashfs-root/
+*.exe
+*.msi
+
+# --- Logs de ejecución -----------------------------------------------
+*.log
+logs/
+
+# --- IDE / sistema operativo -----------------------------------------
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Ajustes locales de Claude Code ----------------------------------
+.claude/settings.local.json
