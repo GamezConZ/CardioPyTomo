@@ -90,6 +90,20 @@ ignore = [
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
+# The formatter wraps code at line-length (110); prose that it cannot wrap (docstrings, long f-strings) may reach 120.
+[tool.ruff.lint.pycodestyle]
+max-line-length = 120
+
+# Frozen (immutable) parameter dataclasses are safe as argument defaults.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "cardiopytomo.core.models.MaskParams",
+    "cardiopytomo.core.models.ReorientationParams",
+    "cardiopytomo.core.models.ReconstructionParams",
+    "cardiopytomo.core.models.ProjectionOrientation",
+    "cardiopytomo.core.synthetic_phantom.PhantomSpec",
+]
+
 [tool.ruff.lint.isort]
 known-first-party = ["cardiopytomo"]
 

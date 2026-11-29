@@ -65,14 +65,16 @@ SIGNATURES: list[tuple[str, str, set[str]]] = [
     ),
     ("pytomography.utils.cardiac_spect", "create_circular_mask", {"height", "width", "radius"}),
     ("pytomography.utils.cardiac_spect", "masking", {"object", "radius"}),
-    # Private helpers, only for the "manual collimator" option: keep them under contract.
-    (
-        "pytomography.io.SPECT._energy",
-        "_psf_meta",
-        {"hole_diameter", "hole_length", "mu", "intrinsic_fwhm", "shape", "min_sigmas"},
-    ),
-    ("pytomography.io.SPECT._energy", "_mu_per_mm", {"material", "photon_energy"}),
+    ("pytomography.io.SPECT", "collimator", {"code", "material"}),
+    ("pytomography.io.SPECT.dicom", "photon_energy", {"ranges", "nuclide"}),
+    ("pytomography.io.SPECT.dicom", "patient_position", {"ds"}),
+    ("pytomography.utils", "get_mu_from_spectrum_interp", {"file", "energy"}),
+    ("pytomography.metadata", "ObjectMeta", {"dr", "shape", "centre", "frame", "units", "modality"}),
+    ("pytomography.metadata.SPECT", "EnergyWindow", {"name", "ranges", "photon_energy"}),
+    ("pytomography.datasets", "fetch", {"name", "data_dir"}),
 ]
+# No private PyTomography module (``_name``) may appear here: the app does not depend on them (CLAUDE.md §2).
+assert not any(part.startswith("_") for module, _, _ in SIGNATURES for part in module.split("."))
 
 
 def test_pytomography_version_is_supported() -> None:
@@ -204,3 +206,43 @@ def test_import_silences_warnings_globally() -> None:
     code = "import warnings, pytomography; f = warnings.filters[0]; print(f[0], f[2].__name__)"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env)
     assert result.stdout.strip() == "ignore Warning"
+
+
+def test_nist_tables_ship_with_pytomography() -> None:
+    from importlib.resources import files
+
+    folder = files("pytomography") / "data" / "NIST_attenuation_data"
+    assert (folder / "lead.csv").is_file() and (folder / "tungsten.csv").is_file()
+
+
+def test_photon_energy_of_the_mediso_nuclide_name() -> None:
+    from pytomography.io.SPECT.dicom import photon_energy
+
+    assert photon_energy([(126.0, 154.0)], "^99m^Technetium") == pytest.approx(140.5)
+
+
+def test_read_dicom_fails_with_type_error_on_empty_geometry(tmp_path) -> None:
+    """CLAUDE.md §8: why the loader checks the header first. If this changes, update §8 and dicom_loader."""
+    from pytomography.io.SPECT import read_dicom
+
+    from dicom_mocks import MEDISO_INTERVIEWXP, ramp_projections, write_nm_file
+
+    path = write_nm_file(tmp_path / "m.dcm", ramp_projections(), MEDISO_INTERVIEWXP)
+    with pytest.raises(TypeError):
+        read_dicom(str(path))
+
+
+@pytest.mark.filterwarnings("ignore:Mediso NM projections")
+def test_read_dicom_accepts_zero_radial_position(tmp_path) -> None:
+    """CLAUDE.md §8: RadialPosition = 0 reaches proj_meta.radii silently, hence the ROR completion."""
+    import dataclasses
+
+    from pytomography.io.SPECT import read_dicom
+
+    from dicom_mocks import WELL_FORMED, ramp_projections, write_nm_file
+
+    path = write_nm_file(
+        tmp_path / "r0.dcm", ramp_projections(), dataclasses.replace(WELL_FORMED, radial_mm=0.0)
+    )
+    _, _, proj_meta = read_dicom(str(path), energy_window=0)
+    assert np.all(proj_meta.radii == 0)

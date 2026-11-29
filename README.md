@@ -19,7 +19,7 @@ de PyTomography.
 | Fase | Contenido | Estado |
 |---|---|---|
 | 0 | Estructura del repositorio, entorno y verificación de la API de PyTomography 4.0 | ✅ |
-| 1 | Motor científico (`core/`) y tests con fantoma sintético | pendiente |
+| 1 | Motor científico (`core/`) y tests con fantoma sintético y mock Mediso | ✅ |
 | 2 | Interfaz base, visor de cortes y ejecución en segundo plano | pendiente |
 | 3 | Las 5 pestañas del flujo de trabajo | pendiente |
 | 4 | Empaquetado (AppImage, instalador Windows) y GitHub Actions | pendiente |
@@ -92,6 +92,9 @@ python -m pytest                       # suite completa
 python -m pytest -m "not slow"         # sin reconstrucciones largas
 ruff check . && ruff format --check .
 ```
+
+Los tests marcados `realdata` usan el estudio del tutorial descargado en `local_data/` (ver «Uso») y se saltan
+si no está.
 
 `tests/test_pytomography_api.py` comprueba las firmas y comportamientos de PyTomography 4.0 de los que depende
 la aplicación. Si falla tras actualizar PyTomography, hay que revisar los wrappers de `core/` antes de seguir.

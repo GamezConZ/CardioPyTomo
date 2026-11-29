@@ -23,6 +23,8 @@ REPOSITORY_URL: Final = "https://github.com/GamezConZ/CardioPyTomo"
 
 DISCLAIMER: Final = "EXPERIMENTAL / RESEARCH USE ONLY — NOT FOR CLINICAL DIAGNOSIS"
 """Shown permanently in the title/status bar and written into every exported file's metadata."""
+DISCLAIMER_ASCII: Final = "EXPERIMENTAL / RESEARCH USE ONLY - NOT FOR CLINICAL DIAGNOSIS"
+"""ASCII form of :data:`DISCLAIMER` for byte-limited binary headers (NIfTI ``descrip``: 80 bytes)."""
 
 SUPPORTED_PYTOMOGRAPHY: Final = ">=4.0,<4.1"
 """PyTomography versions whose API was verified (see CLAUDE.md §5 and tests/test_pytomography_api.py)."""
@@ -30,6 +32,16 @@ SUPPORTED_PYTOMOGRAPHY: Final = ">=4.0,<4.1"
 # ----------------------------------------------------------------------------- step 1: import
 DEFAULT_ENERGY_WINDOW: Final = 0
 """Index of the photopeak energy window (``energy_window`` of ``io.SPECT.read_dicom``)."""
+
+DEFAULT_ROR_MM: Final = 230.0
+"""Radius of rotation used when the file's RadialPosition is missing or <= 0 (e.g. Mediso InterViewXP)."""
+
+DEFAULT_FLIP_R: Final = False
+"""Fallback reader without ImageOrientationPatient: do not reverse the columns (column index grows along +r)."""
+DEFAULT_FLIP_Z: Final = True
+"""Fallback reader without ImageOrientationPatient: row 0 is cranial, so rows are reversed to run foot to head.
+
+Both are assumptions to be validated on real Mediso data against InterViewXP (CLAUDE.md §8)."""
 
 # ----------------------------------------------------------------------------- step 2: reconstruction
 DEFAULT_COLLIMATOR: Final = "SY-LEHR"
@@ -58,6 +70,25 @@ COLLIMATOR_PRESETS: Final[tuple[str, ...]] = (
     "ME-LEHR",  # Mediso Nucline Spirit
 )
 
+COLLIMATOR_HINTS: Final[dict[tuple[str, str], str]] = {
+    # (Manufacturer as normalised upper-case prefix, CollimatorGridName upper-case) -> preset code
+    ("MEDISO", "LEHR"): "ME-LEHR",
+    ("SIEMENS", "LEHR"): "SY-LEHR",
+    ("SIEMENS", "LEAP"): "SY-LEAP",
+}
+
+MANUAL_COLLIMATOR_PRESETS: Final[dict[str, dict[str, float | str]]] = {
+    # Explicit parallel-hole model (core/collimator.py). Indicative values: check the camera's data sheet.
+    "Mediso LEHR (orientativo)": {
+        "hole_diameter_mm": 1.5,
+        "hole_length_mm": 35.0,
+        "septal_thickness_mm": 0.16,
+        "material": "lead",
+        "intrinsic_fwhm_140kev_mm": 3.9,
+    },
+}
+DEFAULT_MANUAL_COLLIMATOR: Final = "Mediso LEHR (orientativo)"
+
 # ----------------------------------------------------------------------------- step 3: crop and mask
 DEFAULT_MASK_LOWER_THRESHOLD: Final = 0.55  # fraction of the cropped volume's maximum
 DEFAULT_MASK_UPPER_THRESHOLD: Final = 0.90
@@ -68,6 +99,13 @@ DEFAULT_AXIAL_ANGLE_SEARCH: Final[tuple[float, float, int]] = (240.0, 270.0, 100
 DEFAULT_SAGITTAL_ANGLE_SEARCH: Final[tuple[float, float, int]] = (335.0, 355.0, 100)
 """(min, max, steps) in degrees for ``get_angle`` on the shifted sagittal slice."""
 DEFAULT_CIRCULAR_MASK_RADIUS: Final = 10  # voxels, ``cardiac_spect.masking``
+
+ANGLE_METHODS: Final[tuple[str, ...]] = ("tutorial", "principal_axis")
+DEFAULT_ANGLE_METHOD: Final = "tutorial"
+"""``tutorial``: PyTomography's ``get_angle`` on 2D mask slices within the ranges above (exact replication).
+``principal_axis``: experimental 3D estimate of the apex direction (see core/reorienter.py)."""
+PRINCIPAL_AXIS_MIN_ANISOTROPY: Final = 1.5
+"""Below this ratio of the two largest mask eigenvalues the principal-axis estimate is flagged unreliable."""
 
 # ----------------------------------------------------------------------------- viewers
 ColorStop = tuple[float, tuple[int, int, int]]

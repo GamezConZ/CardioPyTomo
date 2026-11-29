@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,6 +15,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 LOCAL_DATA_DIR = REPO_ROOT / "local_data"
+TUTORIAL_FILE = LOCAL_DATA_DIR / "pytomography_data" / "SPECT" / "Tc99m-Cardiac" / "anonymized_file.dcm"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skips ``realdata`` tests when the tutorial dataset is not in local_data/."""
+    if TUTORIAL_FILE.is_file():
+        return
+    skip = pytest.mark.skip(
+        reason="tutorial dataset missing (see README: datasets.fetch('SPECT/Tc99m-Cardiac', data_dir=...))"
+    )
+    for item in items:
+        if "realdata" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")
@@ -22,14 +36,38 @@ def repo_root() -> Path:
     return REPO_ROOT
 
 
-@pytest.fixture
-def pytomography_cpu() -> Iterator[object]:
-    """PyTomography on the CPU for the test, restoring its previous (global) device afterwards."""
-    import pytomography
+@pytest.fixture(scope="session")
+def tutorial_file() -> Path:
+    """PyTomography's public cardiac tutorial NM file (Siemens, anonymised)."""
+    return TUTORIAL_FILE
 
+
+@pytest.fixture
+def pytomography_cpu() -> Iterator[Any]:
+    """PyTomography on the CPU for the test, restoring its previous (global) device afterwards."""
+    from cardiopytomo.core.runtime import import_pytomography
+
+    pytomography = import_pytomography()
     previous = pytomography.device
     pytomography.set_device("cpu")
     try:
         yield pytomography
     finally:
         pytomography.set_device(previous)
+
+
+@pytest.fixture(scope="session")
+def phantom_study() -> Any:
+    """(study, phantom, truth) of the default 64^3 synthetic phantom, Mediso-like orbit, ME-LEHR PSF."""
+    from cardiopytomo.core.synthetic_phantom import make_phantom_study
+
+    return make_phantom_study()
+
+
+@pytest.fixture(scope="session")
+def small_study() -> Any:
+    """(study, phantom, truth) of a fast 32^3 phantom (10.62 mm voxels) for reconstruction tests."""
+    from cardiopytomo.core.synthetic_phantom import PhantomSpec, cardiac_orbit, make_phantom_study
+
+    spec = PhantomSpec(shape=(32, 32, 32), voxel_mm=10.62)
+    return make_phantom_study(spec, geometry=cardiac_orbit(pixel_mm=10.62, matrix=32), total_counts=5e5)
