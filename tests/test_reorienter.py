@@ -32,10 +32,12 @@ from cardiopytomo.core.reorienter import (
     estimate_angles,
     estimate_angles_principal_axis,
     estimate_angles_tutorial,
+    fill_convex_hull,
     final_angles,
     largest_component,
     reorient,
     rotate_volume,
+    suggest_crop,
 )
 
 
@@ -145,10 +147,11 @@ def test_principal_axis_recovers_the_phantom_apex(phantom_study: Any) -> None:
     estimate = estimate_angles_principal_axis(truth.myocardium_mask)
     apex = np.asarray(estimate.apex_direction)
     error = math.degrees(math.acos(np.clip(apex @ np.asarray(truth.apex_direction), -1, 1)))
-    assert error < 3.0 and estimate.reliable and estimate.anisotropy > 1.5
+    assert error < 2.0 and estimate.reliable and estimate.anisotropy > 2.0
     assert (estimate.axial_deg, estimate.sagittal_deg) == pytest.approx(angles_from_apex_direction(apex))
+    filled = fill_convex_hull(truth.myocardium_mask)
     centre = np.asarray(truth.myocardium_mask.shape) / 2
-    assert estimate.shifts == pytest.approx(tuple(centre - np.argwhere(truth.myocardium_mask).mean(axis=0)))
+    assert estimate.shifts == pytest.approx(tuple(centre - np.argwhere(filled).mean(axis=0)))
 
 
 def test_principal_axis_flags_isotropic_masks() -> None:
@@ -210,19 +213,125 @@ def test_circular_mask_matches_pytomography() -> None:
         apply_circular_mask(array, 0)
 
 
-def test_cardiac_views_follow_the_tutorial_expressions() -> None:
+def test_cardiac_views_asnc_formulas() -> None:
     array = np.random.default_rng(3).random((15, 64, 60)).astype(np.float32)
     volume = VolumeData(array, ObjectGrid((6.0, 5.0, 4.0), (15, 64, 60)), source="reoriented")
     views = cardiac_views(volume)
-    t = torch.from_numpy(array)
-    assert np.array_equal(views.sa[32], torch.flip(t[:, :, 32], [0]).numpy())
-    assert np.array_equal(views.hla[32], torch.flip(t[:, 32, :], [0, 1]).numpy())
-    assert np.array_equal(views.vla[7], torch.flip(t[7, :, :], [0]).T.numpy())
+    t = array
+    assert np.array_equal(views.sa[32], t[::-1, ::-1, 32])
+    assert np.array_equal(views.vla[10], t[::-1, 64 - 1 - 10, ::-1])
+    assert np.array_equal(views.hla[7], t[7, ::-1, :].T)
     assert (
-        views.sa.shape == (60, 15, 64) and views.hla.shape == (64, 15, 60) and views.vla.shape == (15, 60, 64)
+        views.sa.shape == (60, 15, 64) and views.vla.shape == (64, 15, 60) and views.hla.shape == (15, 60, 64)
     )
-    assert views.pixel_size_mm == {"sa": (6.0, 5.0), "hla": (6.0, 4.0), "vla": (4.0, 5.0)}
-    assert views.slice_spacing_mm == {"sa": 4.0, "hla": 5.0, "vla": 6.0}
+    assert views.pixel_size_mm == {"sa": (6.0, 5.0), "vla": (6.0, 4.0), "hla": (4.0, 5.0)}
+    assert views.slice_spacing_mm == {"sa": 4.0, "vla": 5.0, "hla": 6.0}
+    assert list(views.stacks()) == ["sa", "vla", "hla"]
+    assert views.orientation["vla"]["right"] == "apex" and views.orientation["hla"]["top"] == "apex"
+    assert views.orientation["sa"] == {
+        "order": "apex -> base",
+        "top": "anterior",
+        "bottom": "inferior",
+        "left": "septal",
+        "right": "lateral",
+    }
+
+
+def _blob(shape: tuple[int, int, int], centre: np.ndarray, radius: float = 1.3) -> np.ndarray:
+    grid = np.stack(np.meshgrid(*[np.arange(n, dtype=float) for n in shape], indexing="ij"), -1)
+    return (np.linalg.norm(grid - centre, axis=-1) <= radius).astype(np.float32) * 100
+
+
+def test_asnc_orientation_with_anatomical_markers(phantom_study: Any) -> None:
+    """Markers on the anterior wall, the septum and the apex land where ASNC puts them in SA, VLA and HLA.
+
+    Anatomy in index axes (x left, y posterior, z superior): the anterior wall faces the patient's superior side
+    projected across the long axis; the septum faces the patient's right (towards the right ventricle).
+    """
+    from cardiopytomo.core.synthetic_phantom import PhantomSpec
+
+    _, phantom, truth = phantom_study
+    spec = PhantomSpec()
+    u = np.asarray(truth.apex_direction)
+    superior, right = np.array([0.0, 0.0, 1.0]), np.array([-1.0, 0.0, 0.0])
+    anterior_wall = superior - (superior @ u) * u
+    anterior_wall /= np.linalg.norm(anterior_wall)
+    septal = right - (right @ u) * u - (right @ anterior_wall) * anterior_wall
+    septal /= np.linalg.norm(septal)
+    assert septal[0] < 0 and septal[1] < 0  # the septum faces right and anterior
+    voxel = spec.voxel_mm
+    base = np.asarray(truth.base_centre_vox)
+    mid = base + u * (spec.long_axis_mm / 2 / voxel)
+    wall = (spec.outer_radius_mm * math.sqrt(0.75) - spec.wall_mm / 2) / voxel
+    shape = phantom.grid.shape
+    markers = {
+        "anterior": _blob(shape, mid + anterior_wall * wall),
+        "septal": _blob(shape, mid + septal * wall),
+        "apex": _blob(shape, base + u * (spec.long_axis_mm - spec.wall_mm / 2) / voxel),
+    }
+    axial, sagittal = angles_from_apex_direction(u)
+    shifts = tuple(float(s) for s in np.asarray(shape) / 2 - np.asarray(truth.lv_centre_vox))
+    estimate = AngleEstimate("principal_axis", axial, sagittal, shifts)  # type: ignore[arg-type]
+
+    where: dict[str, dict[str, tuple[int, int, int]]] = {}
+    for name, marker in markers.items():
+        volume = VolumeData(marker, phantom.grid, source="phantom")
+        views = cardiac_views(reorient(volume, estimate, ReorientationParams()).volume)
+        where[name] = {
+            view: np.unravel_index(int(np.argmax(stack)), stack.shape)
+            for view, stack in views.stacks().items()
+        }
+    n, rows, cols = views.sa.shape
+    # SA: apex -> base, anterior up, septum left
+    assert where["anterior"]["sa"][1] < rows / 2 - 2
+    assert where["septal"]["sa"][2] < cols / 2 - 2
+    assert where["apex"]["sa"][0] < where["septal"]["sa"][0]
+    # VLA: septal -> lateral, anterior up, apex right
+    n, rows, cols = views.vla.shape
+    assert where["anterior"]["vla"][1] < rows / 2 - 2
+    assert where["apex"]["vla"][2] > cols / 2 + 2
+    assert where["septal"]["vla"][0] < n / 2
+    # HLA: inferior -> anterior, apex up, septum left
+    n, rows, cols = views.hla.shape
+    assert where["apex"]["hla"][1] < rows / 2 - 2
+    assert where["septal"]["hla"][2] < cols / 2 - 2
+    assert where["anterior"]["hla"][0] > n / 2
+
+
+def test_fill_convex_hull_fills_the_cavity() -> None:
+    grid = np.stack(np.meshgrid(*[np.arange(24.0)] * 3, indexing="ij"), -1) - 11.5
+    radius = np.linalg.norm(grid, axis=-1)
+    shell = (radius > 6) & (radius < 8) & (grid[..., 0] > -3)  # open cup
+    filled = fill_convex_hull(shell)
+    assert filled[12, 12, 12] and not shell[12, 12, 12]
+    assert filled.sum() > 1.5 * shell.sum() and np.all(filled[shell])
+    flat = np.zeros((10, 10, 10), bool)
+    flat[2:8, 2:8, 5] = True  # coplanar: no hull, returned unchanged
+    assert np.array_equal(fill_convex_hull(flat), flat)
+
+
+def test_suggest_crop_ignores_hot_abdominal_activity(phantom_study: Any) -> None:
+    _, phantom, truth = phantom_study
+    volume = phantom.array.copy()
+    volume += (
+        _blob(phantom.grid.shape, np.array([20.0, 20.0, 5.0]), radius=3) * 6
+    )  # hot "gallbladder", 6x heart
+    suggestion = suggest_crop(volume)
+    box = suggestion.box
+    centre = np.asarray(truth.lv_centre_vox)
+    assert all(lo <= c < hi for c, (lo, hi) in zip(centre, box.bounds(), strict=True))
+    assert not box.z[0] <= 5 < box.z[1]
+    assert suggestion.search_z == (16, 48) and suggestion.margin == 4
+    assert np.linalg.norm(np.asarray(suggestion.candidate_centre_vox) - centre) < 4
+    myocardium = truth.myocardium_mask
+    assert myocardium[box.slices()].sum() > 0.95 * myocardium.sum()
+
+
+def test_suggest_crop_validation() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        suggest_crop(np.zeros((16, 16, 16), np.float32))
+    with pytest.raises(ValueError, match="parameters"):
+        suggest_crop(np.ones((16, 16, 16), np.float32), threshold=1.5)
 
 
 def test_arrow_geometry_replicates_plot_arrow() -> None:

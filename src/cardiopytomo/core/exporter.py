@@ -281,7 +281,7 @@ def export_mosaic(
     title: str = "",
     slice_indices: dict[str, Sequence[int]] | None = None,
 ) -> ExportRecord:
-    """Writes a PNG or SVG summary: rows of SA, HLA and VLA slices, a colour bar, parameters and the disclaimer.
+    """Writes a PNG or SVG summary: rows of SA, VLA and HLA slices (ASNC), a colour bar, parameters, disclaimer.
 
     Args:
         views: The cardiac views.
@@ -305,7 +305,7 @@ def export_mosaic(
     stacks = views.stacks()
     vmax = max(float(s.max()) for s in stacks.values()) or 1.0
     cmap = lut_colormap(lut)
-    figure = Figure(figsize=(2.0 * slices_per_axis, 7.6), facecolor="black")
+    figure = Figure(figsize=(2.0 * slices_per_axis + 2.0, 7.6), facecolor="black")
     axes = figure.subplots(3, slices_per_axis, squeeze=False)
     image = None
     for row, (name, stack) in enumerate(stacks.items()):
@@ -321,6 +321,19 @@ def export_mosaic(
                 continue
             image = ax.imshow(stack[indices[col]], cmap=cmap, vmin=0, vmax=vmax, aspect=row_mm / col_mm)
             ax.set_title(f"{name.upper()} {indices[col]}", color="white", fontsize=8)
+        labels = views.orientation.get(name)
+        if labels and indices:
+            axes[row][0].text(
+                -0.08,
+                0.5,
+                f"{name.upper()}  {labels['order']}\n↑ {labels['top']}  ↓ {labels['bottom']}\n"
+                f"← {labels['left']}  → {labels['right']}",
+                transform=axes[row][0].transAxes,
+                color="white",
+                fontsize=7,
+                ha="right",
+                va="center",
+            )
     if image is not None:
         bar = figure.colorbar(image, ax=axes, fraction=0.02, pad=0.01)
         bar.ax.tick_params(colors="white", labelsize=7)

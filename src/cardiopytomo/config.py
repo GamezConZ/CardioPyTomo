@@ -41,7 +41,7 @@ DEFAULT_FLIP_R: Final = False
 DEFAULT_FLIP_Z: Final = True
 """Fallback reader without ImageOrientationPatient: row 0 is cranial, so rows are reversed to run foot to head.
 
-Both are assumptions to be validated on real Mediso data against InterViewXP (CLAUDE.md §8)."""
+Validated (2026-11-29) on a real Mediso Nucline / InterViewXP feet-first supine study (CLAUDE.md §8)."""
 
 # ----------------------------------------------------------------------------- step 2: reconstruction
 DEFAULT_COLLIMATOR: Final = "SY-LEHR"
@@ -92,6 +92,13 @@ DEFAULT_MANUAL_COLLIMATOR: Final = "Mediso LEHR (orientativo)"
 # ----------------------------------------------------------------------------- step 3: crop and mask
 DEFAULT_MASK_LOWER_THRESHOLD: Final = 0.55  # fraction of the cropped volume's maximum
 DEFAULT_MASK_UPPER_THRESHOLD: Final = 0.90
+
+AUTO_CROP_Z_FRACTION: Final = 0.5
+"""Automatic crop: central fraction of the slices searched for the heart (the acquisition centres it axially)."""
+AUTO_CROP_THRESHOLD: Final = 0.5
+"""Automatic crop: fraction of the search region's maximum that defines the heart candidate."""
+AUTO_CROP_MARGIN: Final = 4
+"""Automatic crop: voxels added around the candidate's bounding box."""
 
 # ----------------------------------------------------------------------------- step 4: reorientation
 DEFAULT_AXIAL_ANGLE_SEARCH: Final[tuple[float, float, int]] = (240.0, 270.0, 100)

@@ -1,10 +1,11 @@
 """Mock NM DICOM projection files for tests (no real patient data).
 
 ``MEDISO_INTERVIEWXP`` reproduces the Mediso Nucline DHV / InterViewXP profile of CLAUDE.md §8 exactly: 64 x 64 x 32
-uint16 frames, 5.31 mm pixels (zoom 1.7778), Tc-99m with one 126-154 keV window, a 180° CW orbit from 225° in
-5.625° steps, NumberOfDetectors = 2 with a DetectorVector of 32 ones, RadialPosition = 0, empty
+uint16 frames, 5.31 mm pixels, Tc-99m with one 126-154 keV window, a 180° CW orbit from 225° in 5.625° steps,
+NumberOfDetectors = 2 with a DetectorVector of 32 ones, two DetectorInformationSequence items holding the
+ZoomFactor (1.7778) but no StartAngle or RadialPosition, RadialPosition = 0 in the rotation, empty
 ImagePositionPatient / ImageOrientationPatient, LEHR collimator with empty type and focal distance, feet-first
-supine, and a wrong LargestImagePixelValue (60).
+supine, and a wrong LargestImagePixelValue (60). This layout was checked against a real file's header.
 
 ``WELL_FORMED`` is the same acquisition with a valid geometry (IPP/IOP consistent with the first view) and a
 230 mm radius, which PyTomography's own reader accepts.
@@ -35,8 +36,8 @@ MOCK_PATIENT_ID = "MOCK-ID-0001"
 class NMProfile:
     """Header and geometry of a mock NM projection file."""
 
-    manufacturer: str = "Mediso"
-    model: str = "Nucline DHV"
+    manufacturer: str = "MEDISO"
+    model: str = "NUCLINE"
     start_angle: float = 225.0
     angular_step: float = 5.625
     scan_arc: float = 180.0
@@ -45,7 +46,10 @@ class NMProfile:
     views_in_rotation: int | None = None  # NumberOfFramesInRotation (default: n_views)
     matrix: int = 64
     pixel_mm: float = 5.31
-    zoom: float = 1.7778
+    zoom: float | None = 1.7778
+    zoom_in_detector: bool = True  # InterViewXP: ZoomFactor in the detector items, not at the top level
+    n_detector_items: int = 2
+    detector_start_angle: bool = False  # InterViewXP: StartAngle only in the rotation item
     radial_mm: float = 0.0
     geometry: str = "empty"  # "empty" (IPP/IOP present but empty) or "valid"
     n_detectors_header: int = 2
@@ -125,7 +129,8 @@ def write_nm_file(path: str | Path, canonical: np.ndarray, profile: NMProfile = 
     ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
     ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 0
     ds.PixelSpacing = [profile.pixel_mm, profile.pixel_mm]
-    ds.ZoomFactor = [profile.zoom, profile.zoom]
+    if profile.zoom is not None and not profile.zoom_in_detector:
+        ds.ZoomFactor = [profile.zoom, profile.zoom]
     ds.LargestImagePixelValue = profile.largest_pixel_header
     ds.NumberOfDetectors = profile.n_detectors_header
     ds.DetectorVector = [1] * n_views
@@ -145,22 +150,28 @@ def write_nm_file(path: str | Path, canonical: np.ndarray, profile: NMProfile = 
     pharmaceutical.RadionuclideCodeSequence = Sequence([_code("C-163A8", profile.nuclide)])
     ds.RadiopharmaceuticalInformationSequence = Sequence([pharmaceutical])
 
-    detector = Dataset()
-    detector.CollimatorGridName = profile.collimator
-    detector.CollimatorType = ""
-    detector.FocalDistance = None
-    detector.StartAngle = profile.start_angle
-    if profile.geometry == "empty":
-        detector.ImagePositionPatient = None
-        detector.ImageOrientationPatient = None
-    else:
-        beta0 = np.radians(nm_view_angles(profile.start_angle, 0, 1, profile.direction)[0])
-        row_dir = np.array([np.cos(beta0), -np.sin(beta0), 0.0]) * (-1 if profile.flip_r else 1)
-        col_dir = np.array([0.0, 0.0, -1.0 if profile.flip_z else 1.0])
-        detector.ImageOrientationPatient = [round(float(v), 8) for v in (*row_dir, *col_dir)]
-        z_first = (n_z - 1) / 2 * profile.pixel_mm * (1 if profile.flip_z else -1)
-        detector.ImagePositionPatient = [-(n_r - 1) / 2 * profile.pixel_mm, 0.0, z_first]
-    ds.DetectorInformationSequence = Sequence([detector])
+    detectors = []
+    for _ in range(profile.n_detector_items):
+        detector = Dataset()
+        detector.CollimatorGridName = profile.collimator
+        detector.CollimatorType = ""
+        detector.FocalDistance = None
+        if profile.zoom is not None and profile.zoom_in_detector:
+            detector.ZoomFactor = [profile.zoom, profile.zoom]
+        if profile.detector_start_angle:
+            detector.StartAngle = profile.start_angle
+        if profile.geometry == "empty":
+            detector.ImagePositionPatient = None
+            detector.ImageOrientationPatient = None
+        else:
+            beta0 = np.radians(nm_view_angles(profile.start_angle, 0, 1, profile.direction)[0])
+            row_dir = np.array([np.cos(beta0), -np.sin(beta0), 0.0]) * (-1 if profile.flip_r else 1)
+            col_dir = np.array([0.0, 0.0, -1.0 if profile.flip_z else 1.0])
+            detector.ImageOrientationPatient = [round(float(v), 8) for v in (*row_dir, *col_dir)]
+            z_first = (n_z - 1) / 2 * profile.pixel_mm * (1 if profile.flip_z else -1)
+            detector.ImagePositionPatient = [-(n_r - 1) / 2 * profile.pixel_mm, 0.0, z_first]
+        detectors.append(detector)
+    ds.DetectorInformationSequence = Sequence(detectors)
 
     rotation = Dataset()
     rotation.StartAngle = profile.start_angle
@@ -170,7 +181,7 @@ def write_nm_file(path: str | Path, canonical: np.ndarray, profile: NMProfile = 
     rotation.NumberOfFramesInRotation = profile.views_in_rotation or n_views
     rotation.RadialPosition = profile.radial_mm
     rotation.TableHeight = 0
-    rotation.ActualFrameDuration = 25000
+    rotation.ActualFrameDuration = 2356
     ds.RotationInformationSequence = Sequence([rotation])
     ds.TypeOfDetectorMotion = "STEP AND SHOOT"
 

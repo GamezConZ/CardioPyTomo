@@ -60,7 +60,7 @@ Actualiza esta tabla al cerrar cada fase.
 - Usa siempre el intérprete del venv:
 
 ```bash
-.venv/bin/python -m pytest                       # suite completa (~21 s, 180 tests en Fase 1)
+.venv/bin/python -m pytest                       # suite completa (~24 s, 187 tests)
 .venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~11 s)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/python -m cardiopytomo                 # app (GUI desde la Fase 2)
@@ -98,7 +98,7 @@ core/
   collimator.py        fórmula explícita de colimador (§5) y presets de PyTomography
   dicom_loader.py      inspect_nm_header → lector pytomography o fallback; load_volume
   reconstructor.py     reconstruct_osem (PSF / atenuación / scatter / OSEM / filtro posterior)
-  reorienter.py        recorte, máscara, estimadores de ángulos, reorient, vistas SA/HLA/VLA, flecha
+  reorienter.py        recorte (suggest_crop), máscara, estimadores de ángulos, reorient, vistas ASNC, flecha
   exporter.py          DICOM, NIfTI, TIFF float32, mosaico PNG/SVG, manifiesto (todo verificado al releer)
   synthetic_phantom.py fantoma con verdad conocida + proyecciones simuladas + estudio demo
 ```
@@ -178,8 +178,9 @@ core/
 - Valores del tutorial (Tc99m-Cardiac, Siemens, SY-LEHR, OSEM 4×8): `recon[:, :, 30:45]`,
   `get_mask(0.55, 0.9)`, corte axial `[:, :, 7]` y sagital `[40, :, :]`, rangos `linspace(240, 270, 100)` y
   `linspace(335, 355, 100)`, `rotate_object(shifted, axial, sagittal)` sin transformar los ángulos,
-  `clamp(min=0).permute(2, 1, 0)` y `masking(radius=10)`. Vistas: VLA `t[7, :, :]` con flip(0) y `.T`; HLA
-  `t[:, 32, :]` con flip(0, 1); SA `t[:, :, 32]` con flip(0).
+  `clamp(min=0).permute(2, 1, 0)` y `masking(radius=10)`. Vistas del tutorial: «VLA» `t[7, :, :]` con
+  flip(0) y `.T`; «HLA» `t[:, 32, :]` con flip(0, 1); SA `t[:, :, 32]` con flip(0). **Esos nombres están
+  intercambiados respecto a ASNC** y su SA tiene el septo a la derecha: la app usa ASNC (ver más abajo).
 
 ### Semántica verificada de los ángulos y limitación de `get_angle` (Fase 1, 2026-11-29)
 
@@ -196,10 +197,41 @@ core/
   tutorial devuelve **los extremos de los rangos** (240.0° y 355.0°; sin restringir: 18.4° y 26.6°), es decir,
   son los rangos elegidos a mano los que fijan el resultado. `test_realdata.py` lo deja fijado.
 - Por eso hay dos estimadores: `tutorial` (réplica exacta; se marca `reliable=False` si cae en un extremo) y
-  `principal_axis` (experimental: PCA de la mayor componente conexa de la máscara + ápex = extremo que se
-  estrecha; recupera el ápex del fantoma con < 2°). Este último informa de su anisotropía (λ1/λ2): en el
-  dataset del tutorial es ~1.35 (casi isótropa por los vóxeles de 6.6 mm), así que allí no es fiable y lo
-  indica. Por defecto: `tutorial` (`config.DEFAULT_ANGLE_METHOD`), pendiente de decidir en la Fase 3.
+  `principal_axis`. Este último hace una PCA del **VI relleno**: la mayor componente conexa de la máscara más su
+  envolvente convexa (`fill_convex_hull`), es decir, miocardio + cavidad. El ápex es el extremo que se estrecha.
+  Informa de su anisotropía (λ1/λ2) y se marca no fiable si es < 1.5.
+- Medido el 2026-11-29: en fantomas reconstruidos (4 orientaciones), el error del ápex es de 0.4–1.3° con el VI
+  relleno, frente a 2.3–2.8° con solo la pared; la ponderación por intensidad no mejora. En el estudio Mediso
+  real, la anisotropía pasa de 1.46 (pared) a 1.61 (relleno) y los ejes largos quedan visiblemente mejor
+  alineados. En el dataset del tutorial (vóxeles de 6.6 mm) la pared sola da ~1.35.
+- Por defecto: `tutorial` en `config.DEFAULT_ANGLE_METHOD` hasta la Fase 3 (ver la decisión de la §9).
+
+### Recorte automático sugerido (`reorienter.suggest_crop`)
+
+El foco extracardíaco (vesícula, intestino) puede ser varias veces más intenso que el miocardio, así que un
+umbral sobre el máximo global no aísla el corazón. La regla aprovecha que la adquisición cardíaca centra el
+corazón en z:
+1. Se busca solo en la mitad central de los cortes en z (`AUTO_CROP_Z_FRACTION = 0.5`).
+2. Se umbraliza al 50 % del máximo de esa región (`AUTO_CROP_THRESHOLD`) y se toma la mayor componente conexa.
+3. El recorte es su caja envolvente más 4 vóxeles (`AUTO_CROP_MARGIN`).
+
+Devuelve un `CropSuggestion` y será el botón «Recorte automático sugerido» del Paso 3.
+
+### Vistas cardíacas: convención ASNC (`reorienter.cardiac_views`)
+
+Tras `reorient`, `t[a0, a1, a2]` tiene a0 inferior→anterior (el superior del paciente rotado), a1
+lateral→septal (la perpendicular al eje largo en el plano axial, hacia la derecha del paciente) y a2
+ápex→base. Las vistas son:
+
+| Vista | Expresión | Orden de cortes | Bordes de la imagen |
+|---|---|---|---|
+| SA | `sa[k] = t[::-1, ::-1, k]` | ápex → base | anterior arriba, inferior abajo, septo izquierda, lateral derecha |
+| VLA | `vla[i] = t[::-1, n1-1-i, ::-1]` | septal → lateral | anterior arriba, inferior abajo, base izquierda, ápex derecha |
+| HLA | `hla[j] = t[j, ::-1, :].T` | inferior → anterior | ápex arriba, base abajo, septo izquierda, lateral derecha |
+
+Lo verifica `test_asnc_orientation_with_anatomical_markers`, con marcadores en la pared anterior (el superior
+del paciente proyectado), el septo (hacia la derecha del paciente) y el ápex del fantoma. `CardiacViews.orientation`
+lleva estas etiquetas para la UI y el mosaico.
 
 ### Efectos secundarios que hay que gestionar
 
@@ -245,10 +277,11 @@ Los sinogramas crudos con los que se trabajará tienen este perfil. `core/` debe
 |---|---|
 | Modality / ImageType | `NM` / `ORIGINAL\PRIMARY\TOMO\EMISSION` |
 | Matriz / frames / píxel | 64 × 64, `NumberOfFrames` 32, uint16 |
-| PixelSpacing / ZoomFactor | 5.31 × 5.31 mm / 1.7778. PixelSpacing ya incluye el zoom: no se multiplica; ZoomFactor solo se registra |
+| PixelSpacing / ZoomFactor | 5.31 × 5.31 mm / 1.7778. PixelSpacing ya incluye el zoom: no se multiplica; ZoomFactor solo se registra. En el archivo real el ZoomFactor está **dentro de los ítems de `DetectorInformationSequence`**, no en el nivel superior |
 | Radionúclido / ventanas | `^99m^Technetium`; 1 ventana de 126–154 keV; sin ventanas de scatter ni CT |
 | Órbita | 180°, `StartAngle` 225°, `AngularStep` 5.625°, `RotationDirection` CW, STEP AND SHOOT, `NumberOfRotations` 1, `NumberOfFramesInRotation` 32 |
-| Detectores | `NumberOfDetectors` 2, pero `DetectorVector` = 32 unos: un único detector «virtual» de 32 vistas |
+| Detectores | `NumberOfDetectors` 2, pero `DetectorVector` = 32 unos: un único detector «virtual» de 32 vistas. `DetectorInformationSequence` tiene 2 ítems **sin** `StartAngle` ni `RadialPosition` (están en `RotationInformationSequence`) |
+| Fabricante | `Manufacturer` = `MEDISO`, `ManufacturerModelName` = `NUCLINE`, `SpecificCharacterSet` = `ISO_IR 192` |
 | Posición | recumbent, supine, feet-first (FFS), vía `PatientGantryRelationshipCodeSequence` (0054,0414) |
 | Colimador | `CollimatorGridName` = `LEHR`; `CollimatorType` (0018,1181) y `FocalDistance` (0018,1182) vacíos. En la tabla de PyTomography corresponde a `ME-LEHR` (Mediso Nucline Spirit DH-V: D 1.5 mm, L 35 mm, septo 0.16 mm, hexagonal) |
 
@@ -290,8 +323,7 @@ Anomalías:
    (ROR, centro, frame, orientación de filas y columnas) va al log y al informe de carga, que se guarda en el
    manifiesto.
 2. **Orientación sin IOP:** es una suposición explícita y configurable (invertir r / invertir z), registrada
-   como «asumida». Debe validarse con un estudio real comparándolo con la reconstrucción de InterViewXP; el
-   preset resultante se fijará en `config.py`.
+   como «asumida». **Validada el 2026-11-29** con un estudio real (ver más abajo): `flip_r=False`, `flip_z=True`.
 3. **Ángulos** desde `StartAngle`, `AngularStep`, `NumberOfFramesInRotation` y `RotationDirection`
    (`CW`/`CC`/`CCW`), contando los detectores con `np.unique(DetectorVector)`. Si `step × vistas ≠ ScanArc`, se
    avisa; si `frames ≠ ventanas × slots × detectores × vistas`, se lanza un error.
@@ -316,14 +348,34 @@ Estado: los 8 requisitos están implementados en la Fase 1 y cubiertos por tests
 las proyecciones, ángulos y radios del lector de PyTomography en un archivo bien formado. En DICOM, el descargo
 va en ASCII (`DISCLAIMER_ASCII`): el «—» no se puede codificar en Latin-1, el juego de caracteres por defecto.
 
+### Validación con un estudio real Mediso (2026-11-29)
+
+Estudio Mediso Nucline / InterViewXP, FFS, en `local_data/` (nunca se versiona; las salidas de QC van a
+`local_data/qc_mediso/`). Aquí no se anota ningún dato del paciente.
+
+- **Carga:** ruta `fallback` (IPP/IOP vacíos), ROR completado a 230 mm, un detector virtual de 32 vistas, FFS
+  leído de los códigos y LargestImagePixelValue muy por debajo del máximo real (avisado).
+- **`flip_r=False` y `flip_z=True` VALIDADOS** por el usuario:
+  - En las proyecciones, el VI queda por encima de la actividad abdominal.
+  - En la vista anterior (β = 0°) el corazón aparece a la izquierda del paciente, y en el lateral izquierdo, anterior.
+  - En la OAI 45° se ve el anillo del VI.
+  - En la reconstrucción, el VI es superior y anterior-izquierdo y el foco abdominal, inferior-derecho.
+- El foco abdominal es unas 6 veces más intenso que el miocardio, lo que motivó `suggest_crop`.
+- `principal_axis` sobre el VI relleno da una anisotropía de 1.61 (fiable) y vistas ASNC coherentes. Queda
+  una inclinación residual pequeña, que se resuelve con el ajuste manual de la UI.
+
 ## 9. Pendientes para las fases siguientes
 
-- **Fase 2/3:** elegir el método de ángulos por defecto en la UI (`tutorial` o `principal_axis`), mostrando la
-  fiabilidad (`AngleEstimate.reliable` y `notes`) y la flecha en el corte axial y en el plano x–z
-  (`reorienter.axial_rotated_reference`).
-- **Fase 3:** las vistas siguen los volteos del tutorial: SA del ápex a la base, HLA `⊃`, VLA `∩`. Hay que
-  contrastarlas con la convención clínica (ASNC) y ofrecer, si procede, una opción de visualización.
-- **Datos reales Mediso:** validar la orientación asumida por el fallback (`flip_r=False`, `flip_z=True`)
-  frente a las proyecciones y a la reconstrucción de InterViewXP, y fijar el preset en `config.py`.
+- **Decisión del usuario (2026-11-29), Paso 4 de la UI:**
+  - El estimador predeterminado será **`principal_axis`**, con un selector para cambiar a **`tutorial`** (réplica
+    exacta del notebook) o a **ajuste manual**.
+  - El aviso de fiabilidad se muestra siempre (`AngleEstimate.reliable` / `notes`: anisotropía < 1.5 o ángulo
+    en un extremo del rango).
+  - La flecha axial va sobre el corte axial desplazado. La flecha sagital va sobre el corte posterior a la
+    rotación axial (`reorienter.axial_rotated_reference`), que es el plano x–z real donde actúa
+    `rotate_object`.
+  - En la Fase 3, cambiar `config.DEFAULT_ANGLE_METHOD` a `"principal_axis"` (de momento sigue en `"tutorial"`).
+- **Fase 3:** el Paso 3 ofrece `suggest_crop` como botón «Recorte automático sugerido», editable a mano.
+- ~~Vistas ASNC~~ y ~~validación de los volteos Mediso~~: cerrados el 2026-11-29 (§5 y §8).
 - **GPU:** el test CUDA se salta con la torch CPU del `.venv`; ejecutarlo con `requirements-cuda.txt` en la
   RTX 3050 antes de la Fase 4.

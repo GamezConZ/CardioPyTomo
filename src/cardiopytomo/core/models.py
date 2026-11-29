@@ -506,6 +506,27 @@ class CropBox:
 
 
 @dataclass(frozen=True, slots=True)
+class CropSuggestion:
+    """An automatic crop around the heart and how it was found (``reorienter.suggest_crop``).
+
+    Attributes:
+        box: The suggested crop.
+        candidate_voxels: Size of the heart candidate component.
+        candidate_centre_vox: Its centre of mass (x, y, z) in voxels of the full volume.
+        search_z: Half-open z range that was searched.
+        threshold: Fraction of the search region's maximum used.
+        margin: Voxels added around the candidate.
+    """
+
+    box: CropBox
+    candidate_voxels: int
+    candidate_centre_vox: tuple[float, float, float]
+    search_z: tuple[int, int]
+    threshold: float
+    margin: int
+
+
+@dataclass(frozen=True, slots=True)
 class MaskParams:
     """Myocardial mask: ``lower * max < v < upper * max`` (``cardiac_spect.get_mask``).
 
@@ -630,7 +651,7 @@ class ReorientationResult:
 
 @dataclass(slots=True, eq=False)
 class CardiacViews:
-    """Short-axis, horizontal and vertical long-axis slice stacks ``[n, rows, cols]``, tutorial conventions.
+    """Short-axis, vertical and horizontal long-axis slice stacks ``[n, rows, cols]`` (ASNC convention).
 
     Attributes:
         sa: Short-axis slices.
@@ -638,6 +659,7 @@ class CardiacViews:
         vla: Vertical long-axis slices.
         pixel_size_mm: In-plane (row, col) pixel size of each stack, keyed by ``"sa"``, ``"hla"``, ``"vla"``.
         slice_spacing_mm: Distance between slices of each stack.
+        orientation: Slice order and image-edge labels of each stack (``reorienter.ASNC_ORIENTATION``).
     """
 
     sa: FloatArray
@@ -645,10 +667,11 @@ class CardiacViews:
     vla: FloatArray
     pixel_size_mm: dict[str, tuple[float, float]]
     slice_spacing_mm: dict[str, float]
+    orientation: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def stacks(self) -> dict[str, FloatArray]:
         """The three stacks by name."""
-        return {"sa": self.sa, "hla": self.hla, "vla": self.vla}
+        return {"sa": self.sa, "vla": self.vla, "hla": self.hla}
 
 
 @dataclass(frozen=True, slots=True)

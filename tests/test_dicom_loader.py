@@ -221,3 +221,16 @@ def test_load_volume_round_trip(tmp_path: Path) -> None:
     assert np.allclose(loaded.grid.voxel_size_mm, grid.voxel_size_mm)
     assert np.allclose(loaded.grid.centre_mm, grid.centre_mm, atol=1e-3)
     assert loaded.source == "file"
+
+
+@pytest.mark.parametrize(
+    ("in_detector", "zoom", "expected"),
+    [(True, 1.7778, (1.7778, 1.7778)), (False, 2.0, (2.0, 2.0)), (True, None, None)],
+)
+def test_zoom_factor_is_read_where_the_vendor_writes_it(
+    tmp_path: Path, in_detector: bool, zoom: float | None, expected: tuple[float, float] | None
+) -> None:
+    profile = dataclasses.replace(MEDISO_INTERVIEWXP, zoom_in_detector=in_detector, zoom=zoom)
+    study = load_projections(write_nm_file(tmp_path / "z.dcm", ramp_projections(), profile))
+    assert study.acquisition.zoom_factor == (pytest.approx(expected) if expected else None)
+    assert study.geometry.pixel_size_mm == (5.31, 5.31)  # PixelSpacing already includes the zoom

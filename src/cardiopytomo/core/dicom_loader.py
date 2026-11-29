@@ -328,6 +328,19 @@ def _energy_windows(ds: Dataset, nuclide: str | None) -> tuple[EnergyWindowInfo,
     return tuple(windows)
 
 
+def _zoom_factor(ds: Dataset) -> tuple[float, ...] | None:
+    """ZoomFactor (0028,0031): at the top level, or in the detector items (Mediso InterViewXP writes it there)."""
+    for item in (ds, *(ds.get("DetectorInformationSequence") or [])):
+        value = item.get("ZoomFactor")
+        if value in (None, ""):
+            continue
+        values = (
+            value if isinstance(value, collections.abc.Sequence) and not isinstance(value, str) else [value]
+        )
+        return tuple(float(v) for v in values)
+    return None
+
+
 def _optional_float(value: Any) -> float | None:
     try:
         return None if value in (None, "") else float(value)
@@ -353,7 +366,6 @@ def read_acquisition_info(ds: Dataset, path: str | Path) -> AcquisitionInfo:
     n_views = int(rotation.NumberOfFramesInRotation)
     item = ds.DetectorInformationSequence[0]
     nuclide = _nuclide(ds)
-    zoom = ds.get("ZoomFactor")
     duration = _optional_float(rotation.get("ActualFrameDuration"))
     acquisition_start = str(ds.get("AcquisitionDateTime", "") or "") or (
         f"{ds.get('AcquisitionDate', '')}{ds.get('AcquisitionTime', '')}".strip() or None
@@ -370,7 +382,7 @@ def read_acquisition_info(ds: Dataset, path: str | Path) -> AcquisitionInfo:
         columns=int(ds.Columns),
         n_frames=n_frames,
         pixel_spacing_mm=tuple(float(v) for v in ds.PixelSpacing),  # type: ignore[arg-type]
-        zoom_factor=tuple(float(v) for v in zoom) if zoom not in (None, "") else None,
+        zoom_factor=_zoom_factor(ds),
         n_detectors_header=int(ds.NumberOfDetectors)
         if ds.get("NumberOfDetectors") not in (None, "")
         else None,
