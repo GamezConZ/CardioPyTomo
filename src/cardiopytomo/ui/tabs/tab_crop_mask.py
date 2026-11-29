@@ -121,6 +121,7 @@ class CropMaskTab(QWidget):
         self.state.reconstruction_changed.connect(self.refresh)
         self.state.mask_changed.connect(self._update_status)
         self.state.smoothing_changed.connect(self.triplanar.set_display_smoothing)
+        self.state.recipe_changed.connect(self._recipe_changed)
         self.refresh()
 
     # ------------------------------------------------------------------ crop
@@ -243,6 +244,20 @@ class CropMaskTab(QWidget):
             "Crop %s and mask (%d voxels) confirmed", self.crop_box().bounds(), int(self.preview_mask.sum())
         )
         return True
+
+    def _recipe_changed(self, recipe: object) -> None:
+        mask = getattr(recipe, "mask", None)
+        crop = getattr(recipe, "crop", None)
+        if mask is not None:
+            self.set_mask_params(mask)
+        volume = self.state.pipeline.transaxial
+        if crop is not None and volume is not None:
+            try:
+                crop.validate(volume.grid.shape)
+                self.set_crop_box(crop)
+                self.window_to_crop()
+            except ValueError:
+                logger.warning("The recipe's crop does not fit this volume; keeping the current one")
 
     # ------------------------------------------------------------------ display
     def refresh(self) -> None:

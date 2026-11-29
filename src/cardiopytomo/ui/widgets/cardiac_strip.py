@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 
 import pyqtgraph as pg
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtGui import QFont, QTransform
 from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
@@ -84,6 +84,13 @@ class CardiacStripWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.canvas, 1)
         layout.addLayout(controls)
+        self.canvas.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Re-balances the row heights whenever the canvas is resized."""
+        if watched is self.canvas and event.type() == QEvent.Type.Resize:
+            self._balance_rows()
+        return super().eventFilter(watched, event)
 
     # ------------------------------------------------------------------ data
     def set_views(self, views: CardiacViews | None, *, keep_ranges: bool = False) -> None:
@@ -129,6 +136,7 @@ class CardiacStripWidget(QWidget):
         self._ranges[name] = (first, last, max(1, int(step)))
         self._sync_spins(name)
         self._render(name)
+        self._balance_rows()
         self.ranges_changed.emit(self.ranges())
 
     def shift_range(self, name: str, direction: int) -> None:
@@ -216,6 +224,32 @@ class CardiacStripWidget(QWidget):
             return
         for name in AXES:
             self._render(name)
+        self._balance_rows()
+
+    def _balance_rows(self) -> None:
+        """Fixes each row's height to its content (rows stacked without black bands; spare space at the bottom).
+
+        A row's height / width is that of its composite image in mm. When the three rows at full width do not
+        fit, they are scaled down together (then the spare black space is on the right).
+        """
+        if self.views is None:
+            return
+        area = (
+            self.canvas.contentsRect()
+        )  # already resized when the filter sees the event (the viewport is not)
+        width, available = max(area.width(), 1), max(area.height(), 1)
+        heights = []
+        for name in AXES:
+            stack = self.views.stacks()[name]
+            row_mm, col_mm = self.views.pixel_size_mm[name]
+            tiles = max(len(self.tiles[name]), 1)
+            heights.append(width * (stack.shape[1] * row_mm) / (stack.shape[2] * col_mm * tiles))
+        scale = min(1.0, available / sum(heights))
+        layout = self.canvas.ci.layout
+        for row, height in enumerate(heights):
+            layout.setRowFixedHeight(row, max(1.0, math.floor(height * scale)))
+        for name in AXES:
+            self.boxes[name].autoRange(items=[self.images[name]], padding=0.0)
 
     def _render(self, name: str) -> None:
         if self.views is None:

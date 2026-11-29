@@ -172,3 +172,12 @@ def test_report_panel_for_native_reader_and_volume(qapp: Any, tmp_path: Path, ph
     assert panel.badges == ["volume", "frame:scanner"] and "se salta el Paso 2" in panel.toPlainText()
     panel.clear_report()
     assert panel.badges == []
+
+
+def test_strip_rows_share_the_height_without_black_bands(strip: CardiacStripWidget) -> None:
+    """Each row's height follows its content, so consecutive rows of tiles nearly touch."""
+    rows = {name: _tile_scene_rects(strip, name) for name in ("sa", "vla", "hla")}
+    height = strip.canvas.height()
+    for upper, lower in (("sa", "vla"), ("vla", "hla")):
+        gap = rows[lower][0].top() - rows[upper][0].bottom()
+        assert -0.5 <= gap < 0.08 * height, (upper, lower, gap)

@@ -21,11 +21,11 @@ de PyTomography.
 | 0 | Estructura del repositorio, entorno y verificación de la API de PyTomography 4.0 | ✅ |
 | 1 | Motor científico (`core/`) y tests con fantoma sintético y mock Mediso | ✅ |
 | 2 | Interfaz base, visor de cortes interactivo, consola técnica y ejecución en segundo plano | ✅ |
-| 3 | Las 5 pestañas del flujo de trabajo | pendiente |
+| 3 | Las 5 pestañas del flujo de trabajo y las recetas JSON | ✅ (en prueba) |
 | 4 | Empaquetado (AppImage, instalador Windows) y GitHub Actions | pendiente |
 
-La ventana principal, la consola técnica, el autodiagnóstico y el visor de prueba ya funcionan. Las cinco
-pestañas del flujo se completan en la Fase 3.
+Los cinco pasos del flujo, la consola técnica, el autodiagnóstico y las recetas JSON (guardar, importar y
+ejecutar) ya funcionan. Falta el empaquetado (Fase 4).
 
 ## Flujo de trabajo (5 pasos)
 

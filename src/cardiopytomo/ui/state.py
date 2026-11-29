@@ -127,6 +127,18 @@ class SessionState(QObject):
         self._after(self.pipeline.reorient(params))
         self.reorientation_changed.emit()
 
+    def replace_pipeline(self, pipeline: PipelineSession) -> None:
+        """Adopts a whole new session (e.g. a replayed recipe) and refreshes every step."""
+        self.pipeline = pipeline
+        for signal in (
+            self.source_changed,
+            self.reconstruction_changed,
+            self.crop_changed,
+            self.mask_changed,
+            self.reorientation_changed,
+        ):
+            signal.emit()
+
     def _after(self, cleared: list[str]) -> None:
         if not cleared:
             return

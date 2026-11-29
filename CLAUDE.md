@@ -45,8 +45,8 @@ Repositorio privado: https://github.com/GamezConZ/CardioPyTomo (rama `main`, rem
 | 0 | Fundación: repo, entorno, verificación de API, documentación, esqueleto, tests de contrato | ✅ 2026-11-29 |
 | 1 | `core/` completo + suite pytest end-to-end con el fantoma sintético y el mock Mediso | ✅ 2026-11-29 |
 | 2 | UI base: `main_window`, consola de logs, `qt_workers`, `slice_viewer` con overlays, autodiagnóstico | ✅ 2026-11-29 |
-| 3A | `core/pipeline.py`, tira EJEC/ELV/ELH, triplanar, informe de carga, Pasos 1–3 | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
-| 3B | Pasos 4–5, receta JSON (guardar / importar / ejecutar), flujo completo | pendiente |
+| 3A | `core/pipeline.py`, tira EJEC/ELV/ELH, triplanar, informe de carga, Pasos 1–3 | ✅ 2026-11-29 |
+| 3B | Pasos 4–5, receta JSON (guardar / importar / ejecutar), flujo completo | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
 | 4 | PyInstaller, AppImage, Inno Setup, `ci.yml` y `release.yml` | pendiente |
 
 Actualiza esta tabla al cerrar cada fase.
@@ -61,7 +61,7 @@ Actualiza esta tabla al cerrar cada fase.
 - Usa siempre el intérprete del venv:
 
 ```bash
-.venv/bin/python -m pytest                       # suite completa (~44 s, 327 tests, GUI offscreen incluida)
+.venv/bin/python -m pytest                       # suite completa (~55 s, 340 tests, GUI offscreen incluida)
 .venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~13 s)
 .venv/bin/python -m pytest -m gui                # solo tests de interfaz (offscreen)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
@@ -107,7 +107,8 @@ core/
   display.py           planos radiológicos, píxel <-> vóxel, cajas de recorte, ángulo de flecha pantalla <-> rotate_object
   privacy.py           registro de rutas sensibles y redact() (nada de rutas por encima de DEBUG)
   diagnostics.py       run_self_test(): fantoma -> OSEM -> reorientación -> exportaciones (UI y --self-test)
-  pipeline.py          PipelineSession (etapas, invalidación en cascada, manifiesto, export(), run_recipe)
+  pipeline.py          PipelineSession (etapas, invalidación en cascada, manifiesto, export(), write_recipe,
+                       copy_source) + run_recipe / replay_recipe
 
 ui/
   __init__.py          pg.setConfigOptions(useOpenGL=False, imageAxisOrder="row-major")
@@ -121,7 +122,7 @@ ui/
   widgets/triplanar.py     3 planos sincronizados (crosshair, recorte, máscara, LUT y niveles comunes)
   widgets/cardiac_strip.py tira EJEC/ELV/ELH (Paso 5): cuadros contiguos, etiquetas, escala común, suavizado
   widgets/report_panel.py  informe de carga legible con insignias (fallback, ROR, FFS/HFS, intensidades)
-  tabs/                Pasos 1–3 completos (bloque 3A); 4–5 provisionales hasta el bloque 3B
+  tabs/                Pasos 1–5 (tab_import, tab_reconstruct, tab_crop_mask, tab_reorient, tab_export)
 workers/qt_workers.py  TaskSignals, CoreTask (QRunnable), TaskRunner (pool de 1 hilo, cancelación, busy)
 ```
 
@@ -226,7 +227,7 @@ workers/qt_workers.py  TaskSignals, CoreTask (QRunnable), TaskRunner (pool de 1 
   relleno, frente a 2.3–2.8° con solo la pared; la ponderación por intensidad no mejora. En el estudio Mediso
   real, la anisotropía pasa de 1.46 (pared) a 1.61 (relleno) y los ejes largos quedan visiblemente mejor
   alineados. En el dataset del tutorial (vóxeles de 6.6 mm) la pared sola da ~1.35.
-- Por defecto: `tutorial` en `config.DEFAULT_ANGLE_METHOD` hasta la Fase 3 (ver la decisión de la §9).
+- Por defecto: `principal_axis` en `config.DEFAULT_ANGLE_METHOD` desde la Fase 3 (decisión de la §9).
 
 ### Recorte automático sugerido (`reorienter.suggest_crop`)
 
@@ -310,7 +311,21 @@ lleva estas etiquetas para la UI y el mosaico.
   - **Estado:** las pestañas reciben `(SessionState, TaskRunner)`. Toda mutación pasa por `SessionState`, que emite
     una señal por etapa e `invalidated` con lo descartado; la ventana habilita cada pestaña según sus entradas.
   - Tests GUI sin `pytest-qt`: `tests/qt_helpers.py` (`wait_until`, `SignalRecorder`), fixture `qapp`
-    offscreen y `qsettings` en un INI temporal (nunca las preferencias reales del usuario).
+    offscreen y `qsettings` en un INI temporal (nunca las preferencias reales del usuario). Para comprobar
+    visibilidad usa `isVisibleTo(parent)`: `isVisible()` es falso en un widget que nunca se ha mostrado y deja
+    pasar errores de maquetación.
+  - **Recetas y Pasos 4–5 (bloque 3B):**
+    - La receta es el `pipeline_manifest.json` de los pasos hechos (`PipelineSession.write_recipe`, que la relee
+      y verifica). «Importar receta JSON» rellena los controles de cada pestaña (`recipe_changed`).
+    - «Ejecutar receta» llama a `replay_recipe` en el `TaskRunner`: trabaja sobre `copy_source()` (misma fuente;
+      se recarga si la receta trae otra orientación o ROR) y conserva los ajustes manuales de ángulo como deltas
+      sobre la estimación automática. Al terminar, `SessionState.replace_pipeline` adopta la sesión nueva y emite
+      todas las señales.
+    - Paso 4: las notas de fiabilidad de `core/` siguen en inglés en logs y manifiesto; la UI las traduce con
+      `tab_reorient.translate_note`. La fila de comparación con/sin máscara solo ocupa altura cuando se muestra.
+    - Paso 5: la exportación usa `PipelineSession.reoriented_volume` (con máscara circular si se aplicó). Las
+      filas de la tira tienen altura fija igual a su contenido (`_balance_rows`, recalculada al redimensionar), así
+      que no hay bandas negras entre filas; el espacio sobrante queda debajo.
 
 - Python ≥ 3.11, `from __future__ import annotations`, type hints completos y docstrings estilo Google
   (Args / Returns / Raises; ruff `D` con `convention = "google"`).
@@ -432,13 +447,8 @@ Estudio Mediso Nucline / InterViewXP, FFS, en `local_data/` (nunca se versiona; 
   - La flecha axial va sobre el corte axial desplazado. La flecha sagital va sobre el corte posterior a la
     rotación axial (`reorienter.axial_rotated_reference`), que es el plano x–z real donde actúa
     `rotate_object`.
-  - En la Fase 3, cambiar `config.DEFAULT_ANGLE_METHOD` a `"principal_axis"` (de momento sigue en `"tutorial"`).
-- **Fase 3:**
-  - Las pestañas usan `SliceViewer`, `ViewerGroup`, los overlays y `TaskRunner`.
-  - El Paso 3 ofrece `suggest_crop` como botón «Recorte automático sugerido», editable a mano.
-  - El Paso 4 reutiliza el esquema del visor de prueba: flecha A sobre el axial desplazado, flecha S sobre el
-    plano x–z tras la rotación axial y vista previa ASNC al soltar.
-  - Implementar «Guardar receta JSON» (hoy deshabilitado) y aplicar `state.recipe` en cada paso.
+  - Hecho en la Fase 3: `config.DEFAULT_ANGLE_METHOD = "principal_axis"`.
+- ~~Fase 3~~: implementada (bloques 3A y 3B); ver «Recetas y Pasos 4–5» en la §7.
 - **Fase 4 (CI):** los tests GUI usan `QT_QPA_PLATFORM=offscreen`. El runner de Ubuntu necesita las
   librerías de sistema de Qt (p. ej. `libegl1`, `libxkbcommon0`, `libfontconfig1`, `libdbus-1-3`, `libgl1`).
   `cardiopytomo --self-test` sirve para validar el AppImage y el instalador sin archivos externos.

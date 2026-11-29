@@ -27,6 +27,7 @@ from cardiopytomo.core import runtime
 from cardiopytomo.core.diagnostics import SelfTestReport, run_self_test
 from cardiopytomo.core.exporter import read_manifest
 from cardiopytomo.core.models import Recipe
+from cardiopytomo.core.pipeline import PipelineSession, replay_recipe
 from cardiopytomo.core.privacy import register_sensitive_path
 from cardiopytomo.ui.logging_bridge import LoggingSetup
 from cardiopytomo.ui.self_test import SelfTestDialog, TestViewerWindow
@@ -93,6 +94,7 @@ class MainWindow(QMainWindow):
         ):
             signal.connect(self.update_tab_gating)
         self.state.invalidated.connect(self._invalidated)
+        self.state.recipe_changed.connect(lambda _: self._update_recipe_actions())
         self.update_tab_gating()
         self._restore_settings()
         logger.info("Main window ready (device %s)", self.state.device)
@@ -134,6 +136,15 @@ class MainWindow(QMainWindow):
         self.device_combo.setToolTip(f"Dispositivo de cálculo de PyTomography{cuda_note}")
         self.device_combo.currentTextChanged.connect(self._device_selected)
         toolbar.addWidget(self.device_combo)
+        toolbar.addSeparator()
+        self.run_recipe_button = QPushButton("Ejecutar receta")
+        self.run_recipe_button.setToolTip(
+            "Reconstrucción → recorte → máscara → reorientación con la receta importada"
+        )
+        self.run_recipe_button.clicked.connect(self.run_recipe)
+        toolbar.addWidget(self.run_recipe_button)
+        self.recipe_label = QLabel()
+        toolbar.addWidget(self.recipe_label)
 
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&Archivo")
@@ -149,11 +160,13 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         self.load_recipe_action = QAction("Importar receta JSON…", self)
         self.load_recipe_action.triggered.connect(self._load_recipe_dialog)
-        self.save_recipe_action = QAction("Guardar receta JSON… (Fase 3)", self)
-        self.save_recipe_action.setEnabled(False)
+        self.save_recipe_action = QAction("Guardar receta JSON…", self)
+        self.save_recipe_action.triggered.connect(self._save_recipe_dialog)
+        self.run_recipe_action = QAction("Ejecutar receta", self)
+        self.run_recipe_action.triggered.connect(self.run_recipe)
         quit_action = QAction("Salir", self)
         quit_action.triggered.connect(self.close)
-        for action in (self.load_recipe_action, self.save_recipe_action):
+        for action in (self.load_recipe_action, self.run_recipe_action, self.save_recipe_action):
             file_menu.addAction(action)
         file_menu.addSeparator()
         file_menu.addAction(quit_action)
@@ -217,6 +230,43 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Receta importada: " + (", ".join(steps) or "sin pasos"), 8000)
         return recipe
 
+    def run_recipe(self) -> TaskSignals | None:
+        """Replays the imported recipe on the loaded source in the background (reconstruction -> reorientation)."""
+        recipe = self.state.recipe
+        if recipe is None or not self.state.pipeline.has("source") or self.runner.is_busy:
+            return None
+        signals = self.runner.submit(
+            "Ejecutar receta",
+            replay_recipe,
+            source=self.state.pipeline,
+            recipe=recipe,
+            device=self.state.device,
+        )
+        signals.finished.connect(self._recipe_done)
+        return signals
+
+    def _recipe_done(self, session: PipelineSession) -> None:
+        self.state.replace_pipeline(session)
+        result = session.reorientation
+        self.statusBar().showMessage(
+            f"Receta aplicada: A {result.axial_deg:.1f}°, S {result.sagittal_deg:.1f}°. "
+            "Revisa o retoca cualquier paso.",
+            12000,
+        )
+        self.tabs.setCurrentIndex(4)
+
+    def save_recipe(self, path: str | Path) -> None:
+        """Writes the JSON recipe of the steps done."""
+        record = self.state.pipeline.write_recipe(path)
+        self.statusBar().showMessage(f"Receta guardada ({record.checks[0][1]})", 8000)
+
+    def _save_recipe_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Guardar receta", "receta_cardiopytomo.json", "Receta JSON (*.json)"
+        )
+        if path:
+            self.save_recipe(path)
+
     def run_self_test(self) -> TaskSignals | None:
         """Runs the engine self-test in the background on the selected device."""
         if self.runner.is_busy:
@@ -252,6 +302,21 @@ class MainWindow(QMainWindow):
             self.tabs.setTabToolTip(1, "Volumen ya reconstruido: se salta el Paso 2")
         else:
             self.tabs.setTabToolTip(1, "")
+        self._update_recipe_actions()
+
+    def _update_recipe_actions(self) -> None:
+        busy = self.runner.is_busy
+        pipeline = self.state.pipeline
+        can_run = self.state.recipe is not None and pipeline.has("source") and not busy
+        self.run_recipe_action.setEnabled(can_run)
+        self.run_recipe_button.setEnabled(can_run)
+        self.save_recipe_action.setEnabled(pipeline.reorientation is not None and not busy)
+        recipe = self.state.recipe
+        if recipe is None:
+            self.recipe_label.setText("")
+        else:
+            steps = [n for n in ("reconstruction", "crop", "mask", "reorientation") if getattr(recipe, n)]
+            self.recipe_label.setText(f"  Receta cargada: {len(steps)} paso(s)")
 
     def _invalidated(self, stages: list[str]) -> None:
         names = ", ".join(STAGE_NAMES_ES.get(stage, stage) for stage in stages)
@@ -283,6 +348,7 @@ class MainWindow(QMainWindow):
         for action in (self.self_test_action, self.load_recipe_action):
             action.setEnabled(not busy)
         self.device_combo.setEnabled(not busy)
+        self._update_recipe_actions()
 
     def _self_test_finished(self, report: SelfTestReport) -> None:
         self.last_self_test = report

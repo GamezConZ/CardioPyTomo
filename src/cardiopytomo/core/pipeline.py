@@ -245,10 +245,46 @@ class PipelineSession:
         result = reorient(self.cropped, estimate, params)  # type: ignore[arg-type]
         cleared = self._clear_after(STAGE_REORIENTATION)
         self.reorientation_params, self.estimate, self.reorientation = params, estimate, result
-        self.views = cardiac_views(result.volume)
+        self.views = cardiac_views(result.masked or result.volume)
         return cleared
 
+    @property
+    def reoriented_volume(self) -> VolumeData | None:
+        """The reoriented volume of the views and exports: circularly masked when the mask is enabled."""
+        if self.reorientation is None:
+            return None
+        return self.reorientation.masked or self.reorientation.volume
+
+    def copy_source(self) -> PipelineSession:
+        """A new session with the same source and parameters (no results), e.g. to replay a recipe safely."""
+        session = PipelineSession(
+            reconstruction_params=self.reconstruction_params,
+            mask_params=self.mask_params,
+            reorientation_params=self.reorientation_params,
+        )
+        if self.study is not None:
+            session.set_study(self.study, self.source_path)
+        elif self.source_volume is not None:
+            session.set_source_volume(self.source_volume, self.source_path)
+        return session
+
     # ------------------------------------------------------------------ outputs
+    def write_recipe(self, path: str | Path) -> ExportRecord:
+        """Writes the manifest of the stages done so far as a JSON recipe (any file name), verified on re-read."""
+        from cardiopytomo.core.privacy import register_sensitive_path
+
+        path = Path(path)
+        register_sensitive_path(path, "recipe")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.build_manifest().to_json(), encoding="utf-8")
+        recipe = PipelineManifest.from_json(path.read_text(encoding="utf-8")).recipe()
+        steps = [
+            name for name in ("reconstruction", "crop", "mask", "reorientation") if getattr(recipe, name)
+        ]
+        logger.info("Recipe saved: steps %s", ", ".join(steps) or "none")
+        logger.debug("Recipe file: %s", path)
+        return ExportRecord("recipe", str(path), (("round trip", f"ok: steps {', '.join(steps)}"),))
+
     def build_manifest(self, exports: Sequence[ExportRecord] = ()) -> PipelineManifest:
         """The audit manifest of the stages done so far."""
         from cardiopytomo.core.exporter import build_manifest
@@ -296,12 +332,15 @@ class PipelineSession:
             )
         if reoriented is not None and selection.dicom_reoriented:
             jobs.append(("DICOM EJEC_SA", lambda: exporter.export_dicom(
-                reoriented.volume, folder / "DICOM_EJEC_SA", reference=reference,
+                self.reoriented_volume, folder / "DICOM_EJEC_SA", reference=reference,
                 series_description="EJEC_SA reorientado (CardioPyTomo)", series_number=1002,
             )))  # fmt: skip
         if reoriented is not None and selection.nifti_reoriented:
             jobs.append(
-                ("NIfTI EJEC_SA", lambda: exporter.export_nifti(reoriented.volume, folder / "EJEC_SA.nii.gz"))
+                (
+                    "NIfTI EJEC_SA",
+                    lambda: exporter.export_nifti(self.reoriented_volume, folder / "EJEC_SA.nii.gz"),
+                )
             )
         if views is not None and selection.tiff_axes:
             jobs.append(("TIFF EJEC/ELV/ELH", lambda: exporter.export_cardiac_tiffs(views, folder)))
@@ -405,3 +444,34 @@ def run_recipe(
         session.reorientation.sagittal_deg,
     )  # type: ignore[union-attr]
     return session
+
+
+def replay_recipe(
+    source: PipelineSession,
+    recipe: Recipe,
+    *,
+    device: str | None = None,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> PipelineSession:
+    """Replays a recipe on a *copy* of ``source`` (safe to run in a worker thread while the UI shows ``source``).
+
+    When the source is a projection file loaded with another orientation or radius of rotation than the recipe
+    records, the file is reloaded with the recipe's first.
+
+    Returns:
+        PipelineSession: A new session with every stage done.
+    """
+    session = source.copy_source()
+    study = session.study
+    if study is not None and session.source_path and Path(session.source_path).is_file():
+        wanted = recipe.projection_orientation
+        filled_ror = float(study.geometry.radii_mm[0]) if study.geometry.radii_source == "filled" else None
+        if (wanted is not None and wanted != study.orientation) or (
+            recipe.ror_mm and recipe.ror_mm != filled_ror
+        ):
+            logger.info("Reloading the source with the recipe's orientation / radius of rotation")
+            session.set_study(
+                load_with_recipe(session.source_path, recipe, cancel_event=cancel_event), session.source_path
+            )
+    return run_recipe(session, recipe, device=device, progress=progress, cancel_event=cancel_event)

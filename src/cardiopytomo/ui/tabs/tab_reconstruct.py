@@ -218,6 +218,7 @@ class ReconstructTab(QWidget):
         self.mediso_button.clicked.connect(self.load_mediso_preset)
         self.run_button.clicked.connect(self.run)
         self.export_button.clicked.connect(self._export_dialog)
+        self.state.recipe_changed.connect(self._recipe_changed)
         self.state.source_changed.connect(self.refresh)
         self.state.reconstruction_changed.connect(self._show_reconstruction)
         self.state.smoothing_changed.connect(self.triplanar.set_display_smoothing)
@@ -272,6 +273,11 @@ class ReconstructTab(QWidget):
         self.ror_check.setChecked(params.ror_override_mm is not None)
         if params.ror_override_mm is not None:
             self.ror.setValue(params.ror_override_mm)
+
+    def _recipe_changed(self, recipe: object) -> None:
+        params = getattr(recipe, "reconstruction", None)
+        if params is not None:
+            self.set_params(params)
 
     def load_mediso_preset(self) -> None:
         """Fills the manual collimator with the indicative Mediso LEHR values and selects the manual mode."""
