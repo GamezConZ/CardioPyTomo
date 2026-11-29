@@ -67,6 +67,56 @@ def test_expected_skeleton_exists() -> None:
         "ui/tabs/tab_crop_mask.py",
         "ui/tabs/tab_reorient.py",
         "ui/tabs/tab_export.py",
+        "ui/widgets/overlays.py",
+        "ui/widgets/log_console.py",
+        "ui/logging_bridge.py",
+        "ui/theme.py",
+        "ui/state.py",
+        "ui/self_test.py",
+        "core/display.py",
+        "core/diagnostics.py",
+        "core/privacy.py",
     ]
     missing = [name for name in expected if not (PACKAGE_DIR / name).is_file()]
     assert not missing
+
+
+PYSIDE6_ESSENTIALS_ALLOWED = {
+    "PySide6",
+    "PySide6.QtCore",
+    "PySide6.QtGui",
+    "PySide6.QtWidgets",
+    "PySide6.QtSvg",
+}
+
+
+def _pyside_modules(path: Path) -> set[str]:
+    modules: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("PySide6"):
+            modules.add(node.module)
+        elif isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names if alias.name.startswith("PySide6"))
+    return modules
+
+
+@pytest.mark.parametrize(
+    "path", sorted(PACKAGE_DIR.rglob("*.py")), ids=lambda p: str(p.relative_to(PACKAGE_DIR))
+)
+def test_only_pyside6_essentials_modules(path: Path) -> None:
+    """PySide6-Essentials keeps the AppImage and the Windows installer light (no WebEngine, Addons...)."""
+    assert _pyside_modules(path) <= PYSIDE6_ESSENTIALS_ALLOWED
+
+
+def test_no_opengl_rendering() -> None:
+    """2D raster rendering only, for Wayland / X11 / Windows compatibility."""
+    import re
+
+    pattern = re.compile(r"useOpenGL\s*=\s*True|setUseOpenGL\(\s*True")
+    offenders = [p.name for p in PACKAGE_DIR.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8"))]
+    assert not offenders
+
+
+def test_workers_do_not_use_pyqtgraph() -> None:
+    for path in (PACKAGE_DIR / "workers").rglob("*.py"):
+        assert "pyqtgraph" not in _imported_roots(path)

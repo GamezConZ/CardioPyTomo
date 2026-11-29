@@ -259,7 +259,8 @@ def reconstruct_osem(
 
                 tensors["mu"] = attenuation_map(params.attenuation_map_path, object_meta, photon_energy)
                 transforms.append(SPECTAttenuationTransform(tensors["mu"]))
-                logger.info("Attenuation correction from %s", params.attenuation_map_path)
+                logger.info("Attenuation correction enabled (map %s)", tuple(tensors["mu"].shape))
+                logger.debug("Attenuation map: %s", params.attenuation_map_path)
             if psf_meta is not None:
                 transforms.append(SPECTPSFTransform(psf_meta))
             additive = None

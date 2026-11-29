@@ -48,6 +48,7 @@ from cardiopytomo.core.models import (
     ProjectionStudy,
     VolumeData,
 )
+from cardiopytomo.core.privacy import register_sensitive_path
 from cardiopytomo.core.progress import ProgressCallback, check_cancelled, report
 
 logger = logging.getLogger(__name__)
@@ -427,7 +428,9 @@ def _read_with_pytomography(
         warnings.simplefilter("always")
         projections, object_meta, proj_meta = read_dicom(str(path))
     for warning in caught:
-        message = f"PyTomography: {warning.category.__name__}: {warning.message}"
+        message = f"PyTomography: {warning.category.__name__}: {warning.message}".replace(
+            str(path), "<source>"
+        )
         load_report.warnings.append(message)
         logger.warning(message)
     array = projections.detach().cpu().numpy().astype(np.float32)
@@ -569,12 +572,15 @@ def load_projections(
         OperationCancelled: If ``cancel_event`` is set.
     """
     path = Path(path)
+    register_sensitive_path(path, "source")
+    logger.debug("Reading NM projections from %s", path)
     report(progress, 0.0, "Reading DICOM")
     ds = pydicom.dcmread(path)
-    _require_projections(ds, path.name)
+    _require_projections(ds, "the file")
     check_cancelled(cancel_event, "DICOM header")
     acquisition = read_acquisition_info(ds, path)
-    check = inspect_nm_header(ds, path.name)
+    register_sensitive_path(path, f"source {acquisition.anonymized_id}")
+    check = inspect_nm_header(ds, "the file")
     load_report = LoadReport()
     for problem in check.problems:
         logger.info("Header check: %s", problem)
@@ -592,9 +598,8 @@ def load_projections(
             if orientation is not None:
                 load_report.warnings.append("orientation argument ignored: ImageOrientationPatient is used")
         except Exception as error:  # PyTomography raises TypeError/ValueError/IndexError on odd headers
-            message = (
-                f"PyTomography read_dicom failed ({type(error).__name__}: {error}); using the fallback reader"
-            )
+            reason = str(error).replace(str(path), "<source>")
+            message = f"PyTomography read_dicom failed ({type(error).__name__}: {reason}); using the fallback reader"
             load_report.reasons.append(message)
             logger.warning(message)
     used_orientation = orientation or ProjectionOrientation()
@@ -616,9 +621,9 @@ def load_projections(
     _check_acquisition(acquisition, load_report)
 
     logger.info(
-        "Loaded %s with the %s reader: projections %s (W, θ, r, z), pixel %.3f x %.3f mm, β %.2f..%.2f deg, "
-        "radii %.1f..%.1f mm (%s), grid %s voxel %s mm frame %s, windows %s, position %s",
-        path.name,
+        "Loaded study %s with the %s reader: projections %s (W, θ, r, z), pixel %.3f x %.3f mm, β %.2f..%.2f "
+        "deg, radii %.1f..%.1f mm (%s), grid %s voxel %s mm frame %s, windows %s, position %s",
+        acquisition.anonymized_id,
         load_report.reader,
         tuple(projections.shape),
         *geometry.pixel_size_mm,
@@ -686,6 +691,8 @@ def load_volume(path: str | Path, description: str | None = None) -> VolumeData:
     from pytomography.io import load_image
 
     path = Path(path)
+    register_sensitive_path(path, "volume")
+    logger.debug("Reading volume from %s", path)
     image = load_image(str(path))
     data = np.asarray(image.data, dtype=np.float32)
     affine = np.asarray(image.affine, dtype=np.float64)
@@ -693,13 +700,11 @@ def load_volume(path: str | Path, description: str | None = None) -> VolumeData:
     centre = affine @ np.array([*((np.asarray(data.shape) - 1) / 2), 1.0])
     off_diagonal = affine[:3, :3] - np.diag(np.diag(affine[:3, :3]))
     if np.abs(off_diagonal).max() > 1e-3 * min(voxel):
-        logger.warning("%s is not axis-aligned; its rotation is not kept (grid is axis-aligned)", path.name)
+        logger.warning("The volume is not axis-aligned; its rotation is not kept (grid is axis-aligned)")
     grid = ObjectGrid(
         voxel, tuple(int(n) for n in data.shape), tuple(float(c) for c in centre[:3]), image.frame
     )  # type: ignore[arg-type]
-    logger.info(
-        "Loaded volume %s: shape %s, voxel %s mm, frame %s", path.name, data.shape, voxel, image.frame
-    )
+    logger.info("Loaded volume: shape %s, voxel %s mm, frame %s", data.shape, voxel, image.frame)
     return VolumeData(
         array=data,
         grid=grid,

@@ -20,11 +20,12 @@ de PyTomography.
 |---|---|---|
 | 0 | Estructura del repositorio, entorno y verificación de la API de PyTomography 4.0 | ✅ |
 | 1 | Motor científico (`core/`) y tests con fantoma sintético y mock Mediso | ✅ |
-| 2 | Interfaz base, visor de cortes y ejecución en segundo plano | pendiente |
+| 2 | Interfaz base, visor de cortes interactivo, consola técnica y ejecución en segundo plano | ✅ |
 | 3 | Las 5 pestañas del flujo de trabajo | pendiente |
 | 4 | Empaquetado (AppImage, instalador Windows) y GitHub Actions | pendiente |
 
-La interfaz gráfica todavía no está disponible.
+La ventana principal, la consola técnica, el autodiagnóstico y el visor de prueba ya funcionan. Las cinco
+pestañas del flujo se completan en la Fase 3.
 
 ## Flujo de trabajo (5 pasos)
 
@@ -76,7 +77,19 @@ Las dependencias tienen versiones exactas en `requirements-common.txt`. Los arch
 ```bash
 cardiopytomo               # o: python -m cardiopytomo
 cardiopytomo --version
+cardiopytomo --self-test   # autodiagnóstico sin interfaz (fantoma → OSEM → reorientación → exportación)
 ```
+
+En la interfaz, **Ayuda → Autodiagnóstico** ejecuta la misma prueba y abre un **visor de prueba** sobre el
+fantoma.
+
+Ratón en los visores:
+- rueda = corte; `Ctrl` + rueda = zoom;
+- arrastre izquierdo = desplazar; arrastre derecho = ventana/nivel;
+- doble clic o `R` = restablecer.
+
+Por privacidad, la consola y el log (en la carpeta de datos de usuario) no muestran nombres de archivo ni rutas
+por encima del nivel DEBUG.
 
 Para probar con datos reales, puedes descargar el estudio público anonimizado del tutorial (Tc-99m, en reposo,
 Siemens) dentro de `local_data/`, que git ignora:
@@ -90,6 +103,7 @@ python -c "from pytomography import datasets; datasets.fetch('SPECT/Tc99m-Cardia
 ```bash
 python -m pytest                       # suite completa
 python -m pytest -m "not slow"         # sin reconstrucciones largas
+QT_QPA_PLATFORM=offscreen python -m pytest -m gui   # tests de interfaz sin pantalla (conftest ya lo fija)
 ruff check . && ruff format --check .
 ```
 

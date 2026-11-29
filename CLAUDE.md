@@ -44,7 +44,7 @@ Repositorio privado: https://github.com/GamezConZ/CardioPyTomo (rama `main`, rem
 |---|---|---|
 | 0 | Fundación: repo, entorno, verificación de API, documentación, esqueleto, tests de contrato | ✅ 2026-11-29 |
 | 1 | `core/` completo + suite pytest end-to-end con el fantoma sintético y el mock Mediso | ✅ 2026-11-29 |
-| 2 | UI base: `main_window`, consola de logs, `qt_workers`, `slice_viewer` | pendiente |
+| 2 | UI base: `main_window`, consola de logs, `qt_workers`, `slice_viewer` con overlays, autodiagnóstico | ✅ 2026-11-29 |
 | 3 | Pestañas 1–5 conectadas a `core/` (recorte, ángulos manuales, SA/HLA/VLA, exportación, receta JSON) | pendiente |
 | 4 | PyInstaller, AppImage, Inno Setup, `ci.yml` y `release.yml` | pendiente |
 
@@ -60,10 +60,12 @@ Actualiza esta tabla al cerrar cada fase.
 - Usa siempre el intérprete del venv:
 
 ```bash
-.venv/bin/python -m pytest                       # suite completa (~24 s, 187 tests)
-.venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~11 s)
+.venv/bin/python -m pytest                       # suite completa (~33 s, 279 tests, GUI offscreen incluida)
+.venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~13 s)
+.venv/bin/python -m pytest -m gui                # solo tests de interfaz (offscreen)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
-.venv/bin/python -m cardiopytomo                 # app (GUI desde la Fase 2)
+.venv/bin/python -m cardiopytomo                 # GUI (--log-level DEBUG para ver rutas en la consola)
+.venv/bin/python -m cardiopytomo --self-test     # autodiagnóstico sin GUI (código 0 = superado)
 ```
 
 - `tests/conftest.py` fija `QT_QPA_PLATFORM=offscreen`; la fixture `pytomography_cpu` fuerza la CPU y
@@ -101,6 +103,21 @@ core/
   reorienter.py        recorte (suggest_crop), máscara, estimadores de ángulos, reorient, vistas ASNC, flecha
   exporter.py          DICOM, NIfTI, TIFF float32, mosaico PNG/SVG, manifiesto (todo verificado al releer)
   synthetic_phantom.py fantoma con verdad conocida + proyecciones simuladas + estudio demo
+  display.py           planos radiológicos, píxel <-> vóxel, cajas de recorte, ángulo de flecha pantalla <-> rotate_object
+  privacy.py           registro de rutas sensibles y redact() (nada de rutas por encima de DEBUG)
+  diagnostics.py       run_self_test(): fantoma -> OSEM -> reorientación -> exportaciones (UI y --self-test)
+
+ui/
+  __init__.py          pg.setConfigOptions(useOpenGL=False, imageAxisOrder="row-major")
+  logging_bridge.py    handler Qt seguro entre hilos, log rotativo en user_log_dir(), warnings, RedactingFormatter
+  theme.py / state.py  temas claro/oscuro (Fusion) / SessionState (dispositivo, receta; datos en la Fase 3)
+  main_window.py       pestañas, selector CPU/CUDA, consola (QDockWidget), barra de tareas con cancelar, menús
+  self_test.py         diálogo del autodiagnóstico + visor de prueba (todas las interacciones sobre el fantoma)
+  widgets/slice_viewer.py  ClinicalViewBox + SliceViewer
+  widgets/overlays.py      crosshair, máscara, caja de recorte, flecha del ápex, ViewerGroup, bind_angle_spinbox
+  widgets/log_console.py   consola técnica con filtro de nivel, copiar/guardar/limpiar
+  tabs/                provisionales hasta la Fase 3
+workers/qt_workers.py  TaskSignals, CoreTask (QRunnable), TaskRunner (pool de 1 hilo, cancelación, busy)
 ```
 
 - Dependencias en un solo sentido: `ui → workers → core → config`.
@@ -251,8 +268,36 @@ lleva estas etiquetas para la UI y el mosaico.
 - Antes de proponer un commit, revisa `git status` para confirmar que no entra ningún dato médico ni binario.
 - En la UI, los logs y el manifiesto, muestra solo un ID anonimizado (hash corto) y el SHA-256 del archivo
   fuente. Nunca el nombre, el ID ni la fecha de nacimiento del paciente.
+- **Decisión del usuario (2026-11-29):** por encima de DEBUG, los logs muestran solo el ID anonimizado, nunca
+  nombres de archivo ni rutas. Nombres y rutas quedan solo en DEBUG y en el manifiesto local.
+  - En `core/`, los mensajes INFO usan `acquisition.anonymized_id` y las rutas van en `logger.debug`.
+  - Todo archivo o carpeta que la app abre o escribe se registra con `privacy.register_sensitive_path`, y
+    `RedactingFormatter` (consola y archivo) lo enmascara en cualquier mensaje por encima de DEBUG, también en
+    trazas y en mensajes de terceros.
+  - Los avisos de PyTomography que incluyen la ruta se guardan con `<source>`.
+  - Lo cubren `tests/test_privacy.py` y `tests/test_logging_console.py`.
 
 ## 7. Convenciones de código
+
+- **UI (Fase 2):**
+  - Renderizado pyqtgraph 2D sin OpenGL, y solo módulos de PySide6-Essentials (QtCore, QtGui, QtWidgets,
+    QtSvg). Lo verifica `test_architecture.py`.
+  - Ratón en el visor: rueda = corte; Ctrl+rueda = zoom; arrastre izquierdo = desplazar (los overlays tienen
+    prioridad); arrastre derecho = ventana/nivel; doble clic, `R` o el botón ⟲ = restablecer encuadre y
+    ventana/nivel.
+  - Las actualizaciones programáticas de los overlays nunca emiten las señales de usuario, así que los enlaces
+    en los dos sentidos (crosshair, recorte, flecha ↔ spinbox) no hacen eco.
+  - El ángulo de la flecha es siempre el de `rotate_object`, convertido desde la pantalla con `core/display.py`.
+    La flecha nace en el centro de la imagen (donde `shift_object` deja el corazón), mide el 30 % del lado menor,
+    lleva una línea guía discontinua a lo largo del eje y su asa mide 16 px de pantalla.
+  - **Coordenadas de datos = píxeles de la imagen** (el píxel (fila, col) cubre `[col, col+1) × [fila, fila+1)`,
+    con transformación identidad del `ImageItem`). Nunca uses `ImageItem.setRect`: llamado antes del primer
+    `setImage`, escala por el tamaño nuevo (×64) y colapsa etiquetas y flechas en la esquina (bug corregido el
+    2026-11-29). La relación de aspecto en mm la da `ViewBox.setAspectLocked(ratio=col_mm/row_mm)`.
+  - Los tests de la UI deben comprobar también la **geometría en pantalla** (coordenadas de escena), no solo las
+    coordenadas de datos: `test_slice_viewer.py` lo hace para etiquetas, flecha y arrastres.
+  - Tests GUI sin `pytest-qt`: `tests/qt_helpers.py` (`wait_until`, `SignalRecorder`), fixture `qapp`
+    offscreen y `qsettings` en un INI temporal (nunca las preferencias reales del usuario).
 
 - Python ≥ 3.11, `from __future__ import annotations`, type hints completos y docstrings estilo Google
   (Args / Returns / Raises; ruff `D` con `convention = "google"`).
@@ -375,7 +420,15 @@ Estudio Mediso Nucline / InterViewXP, FFS, en `local_data/` (nunca se versiona; 
     rotación axial (`reorienter.axial_rotated_reference`), que es el plano x–z real donde actúa
     `rotate_object`.
   - En la Fase 3, cambiar `config.DEFAULT_ANGLE_METHOD` a `"principal_axis"` (de momento sigue en `"tutorial"`).
-- **Fase 3:** el Paso 3 ofrece `suggest_crop` como botón «Recorte automático sugerido», editable a mano.
+- **Fase 3:**
+  - Las pestañas usan `SliceViewer`, `ViewerGroup`, los overlays y `TaskRunner`.
+  - El Paso 3 ofrece `suggest_crop` como botón «Recorte automático sugerido», editable a mano.
+  - El Paso 4 reutiliza el esquema del visor de prueba: flecha A sobre el axial desplazado, flecha S sobre el
+    plano x–z tras la rotación axial y vista previa ASNC al soltar.
+  - Implementar «Guardar receta JSON» (hoy deshabilitado) y aplicar `state.recipe` en cada paso.
+- **Fase 4 (CI):** los tests GUI usan `QT_QPA_PLATFORM=offscreen`. El runner de Ubuntu necesita las
+  librerías de sistema de Qt (p. ej. `libegl1`, `libxkbcommon0`, `libfontconfig1`, `libdbus-1-3`, `libgl1`).
+  `cardiopytomo --self-test` sirve para validar el AppImage y el instalador sin archivos externos.
 - ~~Vistas ASNC~~ y ~~validación de los volteos Mediso~~: cerrados el 2026-11-29 (§5 y §8).
 - **GPU:** el test CUDA se salta con la torch CPU del `.venv`; ejecutarlo con `requirements-cuda.txt` en la
   RTX 3050 antes de la Fase 4.

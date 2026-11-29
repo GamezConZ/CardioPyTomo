@@ -36,6 +36,17 @@ def check_cancelled(cancel_event: threading.Event | None, where: str = "") -> No
         raise OperationCancelled(f"Cancelled{f' during {where}' if where else ''}")
 
 
+def scaled(progress: ProgressCallback | None, start: float, end: float) -> ProgressCallback | None:
+    """A callback that maps a sub-task's [0, 1] onto [start, end] of the caller's progress."""
+    if progress is None:
+        return None
+
+    def callback(fraction: float, message: str) -> None:
+        progress(start + (end - start) * min(1.0, max(0.0, fraction)), message)
+
+    return callback
+
+
 def report(progress: ProgressCallback | None, fraction: float, message: str) -> None:
     """Sends a progress update, clamping ``fraction`` to [0, 1].
 

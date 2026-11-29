@@ -41,9 +41,20 @@ def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert EXPECTED_DISCLAIMER in out
 
 
-def test_cli_without_arguments_shows_disclaimer(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main([]) == 0
-    assert EXPECTED_DISCLAIMER in capsys.readouterr().out
+def test_cli_options() -> None:
+    from cardiopytomo.main import build_parser
+
+    args = build_parser().parse_args(["--self-test", "--device", "cpu", "--log-level", "DEBUG"])
+    assert args.self_test and args.device == "cpu" and args.log_level == "DEBUG"
+    defaults = build_parser().parse_args([])
+    assert not defaults.self_test and defaults.log_level == "INFO"
+
+
+@pytest.mark.slow
+def test_headless_self_test(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--self-test"]) == 0
+    out = capsys.readouterr().out
+    assert "self-test: PASSED" in out and EXPECTED_DISCLAIMER in out
 
 
 def test_required_luts_are_well_formed() -> None:

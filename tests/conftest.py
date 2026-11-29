@@ -71,3 +71,23 @@ def small_study() -> Any:
 
     spec = PhantomSpec(shape=(32, 32, 32), voxel_mm=10.62)
     return make_phantom_study(spec, geometry=cardiac_orbit(pixel_mm=10.62, matrix=32), total_counts=5e5)
+
+
+@pytest.fixture(scope="session")
+def qapp() -> Any:
+    """The QApplication (offscreen), created once for the GUI tests."""
+    from PySide6.QtWidgets import QApplication
+
+    import cardiopytomo.core
+    import cardiopytomo.ui  # noqa: F401  (pyqtgraph configuration)
+
+    app = QApplication.instance() or QApplication(["cardiopytomo-tests"])
+    yield app
+
+
+@pytest.fixture
+def qsettings(tmp_path: Path) -> Any:
+    """Isolated QSettings in a temporary INI file (never the user's real settings)."""
+    from PySide6.QtCore import QSettings
+
+    return QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)

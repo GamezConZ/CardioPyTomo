@@ -42,6 +42,7 @@ from cardiopytomo.core.models import (
     VolumeData,
     to_dict,
 )
+from cardiopytomo.core.privacy import register_sensitive_path
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,7 @@ def export_dicom(
     from pytomography.io import load_image, save_dicom
 
     folder = Path(folder)
+    register_sensitive_path(folder, "export folder")
     description = (series_description or volume.description or config.APP_NAME)[:64]
     files = save_dicom(
         volume.array,
@@ -141,7 +143,8 @@ def export_dicom(
         error <= tolerance,
         f"max |diff| {error:.3g} (tolerance {tolerance:.3g})",
     )
-    logger.info("DICOM written and verified: %s (%s)", path, description)
+    logger.info("DICOM written and verified (%d checks): %s", len(checks), description)
+    logger.debug("DICOM file: %s", path)
     return ExportRecord("dicom", str(path), tuple(checks))
 
 
@@ -157,6 +160,8 @@ def export_nifti(volume: VolumeData, path: str | Path) -> ExportRecord:
     """
     import nibabel
     from pytomography.io import load_image, save_nifti
+
+    register_sensitive_path(path, "export file")
 
     written = Path(
         save_nifti(
@@ -179,7 +184,8 @@ def export_nifti(volume: VolumeData, path: str | Path) -> ExportRecord:
     _check(checks, "load_image round trip", bool(exact), "float32 values preserved")
     descrip = nibabel.load(str(written)).header["descrip"].tobytes().rstrip(b"\0").decode("ascii", "replace")
     _check(checks, "disclaimer", config.DISCLAIMER_ASCII in descrip, "NIfTI descrip")
-    logger.info("NIfTI written and verified: %s", written)
+    logger.info("NIfTI written and verified (%d checks)", len(checks))
+    logger.debug("NIfTI file: %s", written)
     return ExportRecord("nifti", str(written), tuple(checks))
 
 
@@ -206,6 +212,7 @@ def export_tiff_stack(
     """
     data = np.ascontiguousarray(stack, dtype=np.float32)
     path = Path(path)
+    register_sensitive_path(path, "export file")
     path.parent.mkdir(parents=True, exist_ok=True)
     tifffile.imwrite(
         path,
@@ -229,7 +236,8 @@ def export_tiff_stack(
         checks, "spacing", np.isclose(float(metadata.get("spacing", -1)), slice_spacing_mm), "ImageJ spacing"
     )
     _check(checks, "disclaimer", config.DISCLAIMER_ASCII in str(metadata.get("Info", "")), "ImageJ Info")
-    logger.info("TIFF stack written and verified: %s %s float32", path, data.shape)
+    logger.info("TIFF stack written and verified: %s float32 (%s)", data.shape, label or "stack")
+    logger.debug("TIFF file: %s", path)
     return ExportRecord("tiff", str(path), tuple(checks))
 
 
@@ -299,6 +307,7 @@ def export_mosaic(
     from matplotlib.figure import Figure
 
     path = Path(path)
+    register_sensitive_path(path, "export file")
     if path.suffix.lower() not in (".png", ".svg"):
         raise ValueError("The mosaic must be .png or .svg")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -344,7 +353,8 @@ def export_mosaic(
     figure.savefig(path, dpi=150, facecolor=figure.get_facecolor())
     checks: list[tuple[str, str]] = []
     _check(checks, "file", path.is_file() and path.stat().st_size > 0, f"{path.stat().st_size} bytes")
-    logger.info("Mosaic written: %s (LUT %s)", path, lut)
+    logger.info("Mosaic written: %s, LUT %s", path.suffix.lstrip(".").upper(), lut)
+    logger.debug("Mosaic file: %s", path)
     return ExportRecord("mosaic", str(path), tuple(checks))
 
 
@@ -446,13 +456,15 @@ def build_manifest(
 def write_manifest(manifest: PipelineManifest, folder: str | Path) -> ExportRecord:
     """Writes ``pipeline_manifest.json`` in ``folder`` and verifies it reads back."""
     folder = Path(folder)
+    register_sensitive_path(folder, "export folder")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / config.MANIFEST_FILENAME
     path.write_text(manifest.to_json(), encoding="utf-8")
     checks: list[tuple[str, str]] = []
     back = read_manifest(path)
     _check(checks, "round trip", back.schema_version == manifest.schema_version, "JSON re-read")
-    logger.info("Manifest written: %s", path)
+    logger.info("Manifest written (%s)", config.MANIFEST_FILENAME)
+    logger.debug("Manifest file: %s", path)
     return ExportRecord("manifest", str(path), tuple(checks))
 
 
