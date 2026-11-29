@@ -47,7 +47,8 @@ Repositorio privado: https://github.com/GamezConZ/CardioPyTomo (rama `main`, rem
 | 2 | UI base: `main_window`, consola de logs, `qt_workers`, `slice_viewer` con overlays, autodiagnóstico | ✅ 2026-11-29 |
 | 3A | `core/pipeline.py`, tira EJEC/ELV/ELH, triplanar, informe de carga, Pasos 1–3 | ✅ 2026-11-29 |
 | 3B | Pasos 4–5, receta JSON (guardar / importar / ejecutar), flujo completo | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
-| 4 | PyInstaller, AppImage, Inno Setup, `ci.yml` y `release.yml` | pendiente |
+| 4A | Cierre limpio de Qt, CLI (`--self-test --gui`, `--report`), PyInstaller, AppImage local | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
+| 4B | Windows (Inno Setup, `.zip`), `ci.yml` y `release.yml` | pendiente |
 
 Actualiza esta tabla al cerrar cada fase.
 
@@ -55,28 +56,40 @@ Actualiza esta tabla al cerrar cada fase.
 
 - `.venv/` local (no versionado): Python 3.12.16, `pytomography 4.0.0`, `torch 2.15.0+cpu`, PySide6 6.12.0,
   pyqtgraph 0.14.0, pydicom 3.0.2, SimpleITK 2.5.8, nibabel 5.5.0, tifffile 2026.11.26, numpy 2.5.4,
-  scipy 1.18.1. El paquete está instalado en modo editable (`pip install -e . --no-deps`).
+  scipy 1.18.1. El paquete está instalado en modo editable (`pip install -e . --no-deps`). Ojo: este `.venv` tiene
+  además el metapaquete `PySide6` (Addons, WebEngine), `torchvision` y `opencv`: **nunca se empaqueta desde él**.
+- `.venv-build/` local (no versionado): entorno LIMPIO de empaquetado, creado solo con
+  `requirements-cpu.txt` + `requirements-build.txt` (PyInstaller 6.22.3, hooks-contrib 2026.10) y
+  `pip install . --no-deps` (no editable; `build_appimage.sh` lo reinstala en cada build).
 - Máquina de desarrollo: GPU NVIDIA RTX 3050 (6 GB, driver 620.70), pero la torch del `.venv` es CPU-only
   (`torch.cuda.is_available() == False`). Para CUDA: `requirements-cuda.txt` (`torch==2.15.0+cu132`).
 - Usa siempre el intérprete del venv:
 
 ```bash
-.venv/bin/python -m pytest                       # suite completa (~55 s, 340 tests, GUI offscreen incluida)
+.venv/bin/python -m pytest                       # suite completa (~2 min, 373 tests, GUI offscreen incluida)
 .venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~13 s)
 .venv/bin/python -m pytest -m gui                # solo tests de interfaz (offscreen)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/python -m cardiopytomo                 # GUI (--log-level DEBUG para ver rutas en la consola)
 .venv/bin/python -m cardiopytomo --self-test     # autodiagnóstico sin GUI (código 0 = superado)
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m cardiopytomo --self-test --gui   # + ventana, pasos 3–5 y cierre
+packaging/linux/build_appimage.sh                # AppImage local (.venv-build/; ~4 min) → dist/
+packaging/linux/build_in_container.sh            # AppImage de release en Ubuntu 22.04 (podman) → dist/ubuntu-22.04/
 ```
+
+- **Comprueba siempre el código de salida de pytest**, no solo el resumen: hasta la Fase 4 la salida pasaba por
+  `| tail` y ocultaba que el proceso moría con `segfault` al salir con todos los tests en verde (ver §7, «Cierre
+  de Qt»). Usa `; echo $?` o `${PIPESTATUS[0]}`.
 
 - `tests/conftest.py` fija `QT_QPA_PLATFORM=offscreen`; la fixture `pytomography_cpu` fuerza la CPU y
   restaura el dispositivo global; `phantom_study` (64³) y `small_study` (32³) cachean fantomas por sesión.
 - `tests/dicom_mocks.py` escribe NM mocks: `MEDISO_INTERVIEWXP` (perfil exacto de la §8) y `WELL_FORMED`.
 - Tests `realdata`: usan el estudio público del tutorial en `local_data/` (se saltan si no está):
   `.venv/bin/python -c "from pytomography import datasets; datasets.fetch('SPECT/Tc99m-Cardiac', data_dir='local_data/pytomography_data')"`.
-- Dependencias: pins exactos en `requirements-common.txt`, que incluyen `requirements-cpu.txt` y
-  `requirements-cuda.txt` (estos dos solo cambian `torch`). Rangos compatibles en `pyproject.toml`. Si cambias
-  una versión, actualiza ambos sitios y ejecuta `tests/test_pytomography_api.py`.
+- Dependencias: pins exactos de ejecución en `requirements-common.txt`, que incluyen `requirements-cpu.txt` y
+  `requirements-cuda.txt` (estos dos solo cambian `torch`); `requirements-dev.txt` añade pytest y ruff, y
+  `requirements-build.txt` fija PyInstaller (decisión D3 del 2026-11-29). Rangos compatibles en `pyproject.toml`.
+  Si cambias una versión, actualiza ambos sitios y ejecuta `tests/test_pytomography_api.py`.
 - Dependemos de **`PySide6-Essentials`**, no del metapaquete `PySide6` (que arrastra WebEngine y Addons y
   engorda el AppImage). Usa solo módulos de Essentials: QtCore, QtGui, QtWidgets, QtSvg, QtOpenGL,
   QtConcurrent…
@@ -91,7 +104,9 @@ src/cardiopytomo/
   core/         motor científico: numpy / torch / pytomography / pydicom / SimpleITK — Qt PROHIBIDO
   workers/      puente Qt ↔ core (QThread / QRunnable; señales progress, log, result, error)
   ui/           PySide6 + pyqtgraph; sin lógica científica
-  main.py       punto de entrada (gui-script `cardiopytomo`, también `python -m cardiopytomo`)
+  main.py       punto de entrada (gui-script `cardiopytomo`, también `python -m cardiopytomo`): streams nulos de
+                Windows, --self-test [--gui] [--report], cierre ordenado
+  resources/    cardiopytomo.svg: icono propio, fuente única (ventana, AppImage, .ico de Windows)
 
 core/
   __init__.py          importa PyTomography vía runtime.import_pytomography() ANTES que cualquier otro módulo
@@ -112,6 +127,10 @@ core/
 
 ui/
   __init__.py          pg.setConfigOptions(useOpenGL=False, imageAxisOrder="row-major")
+  application.py       create_application(): nombres, setDesktopFileName("cardiopytomo") (app id Wayland), icono
+  icons.py             icono rasterizado con QSvgRenderer (no depende del plugin de iconos SVG)
+  lifecycle.py         dispose_top_level_widgets(): cierre determinista (ver §7, «Cierre de Qt»)
+  gui_check.py         mitad Qt de --self-test --gui (plataforma, icono, ventana, pasos 3–5, tira, cierre)
   logging_bridge.py    handler Qt seguro entre hilos, log rotativo en user_log_dir(), warnings, RedactingFormatter
   theme.py / state.py  temas claro/oscuro (Fusion) / SessionState (dispositivo, receta; datos en la Fase 3)
   main_window.py       pestañas, selector CPU/CUDA, consola (QDockWidget), barra de tareas con cancelar, menús
@@ -123,7 +142,16 @@ ui/
   widgets/cardiac_strip.py tira EJEC/ELV/ELH (Paso 5): cuadros contiguos, etiquetas, escala común, suavizado
   widgets/report_panel.py  informe de carga legible con insignias (fallback, ROR, FFS/HFS, intensidades)
   tabs/                Pasos 1–5 (tab_import, tab_reconstruct, tab_crop_mask, tab_reorient, tab_export)
-workers/qt_workers.py  TaskSignals, CoreTask (QRunnable), TaskRunner (pool de 1 hilo, cancelación, busy)
+workers/qt_workers.py  TaskSignals, CoreTask (QRunnable), TaskRunner (pool de 1 hilo, cancelación, busy,
+                       arranque diferido al bucle de eventos, shutdown())
+
+packaging/
+  pyinstaller/cardiopytomo.spec  --onedir, torch CPU; pytomography "pyz+py"; exclusiones medidas; bundle-manifest.json
+  pyinstaller/launcher.py, rthook_cardiopytomo.py (MPLBACKEND=Agg)
+  bundle_filter.py     Linux: plugins Qt sobrantes, librerías del anfitrión, ctypes inútiles, barrido DT_NEEDED
+  check_bundle.py      auditoría del onedir (requeridos, prohibidos, tamaños, glibc/GLIBCXX mínimos)
+  collect_licenses.py  licencias de todo lo empaquetado → licenses/ (Qt: LGPL-3.0 + GPL-3.0 de packaging/licenses/)
+  linux/               build_appimage.sh, build_in_container.sh, AppRun, cardiopytomo.desktop
 ```
 
 - Dependencias en un solo sentido: `ui → workers → core → config`.
@@ -314,6 +342,22 @@ lleva estas etiquetas para la UI y el mosaico.
     offscreen y `qsettings` en un INI temporal (nunca las preferencias reales del usuario). Para comprobar
     visibilidad usa `isVisibleTo(parent)`: `isVisible()` es falso en un widget que nunca se ha mostrado y deja
     pasar errores de maquetación.
+  - **Cierre de Qt (Fase 4A, verificado con gdb):** al salir, el `atexit` de PySide6
+    (`destroyQCoreApplication`) borra los objetos Qt que Python aún retiene; un widget retenido por una conexión
+    a un `lambda` que captura `self` (invisible para el `gc`) revienta en `QObject::~QObject`, y una escena de
+    pyqtgraph destruida en la cascada C++ de su widget revienta en `QGraphicsScene::clear`. Síntoma: `segfault`,
+    `bus error` o `corrupted double-linked list` DESPUÉS de una ejecución correcta. Reglas:
+    - `ui/lifecycle.dispose_top_level_widgets()` cierra primero cada `pg.GraphicsView` (su `close()` vacía la
+      escena desde Python) y luego hace `deleteLater` + `sendPostedEvents(DeferredDelete)` + `gc.collect()`
+      con la `QApplication` viva. Lo llaman `run_gui` (tras `exec()`), `--self-test --gui` y los tests (fixture
+      autouse `_dispose_qt_widgets` y teardown de `qapp`).
+    - Orden en `run_gui`: `aboutToQuit` → `LoggingSetup.close()` (idempotente: quita handlers y desconecta la
+      consola); `closeEvent` → `TaskRunner.shutdown()` (cancela y ESPERA: nunca queda un hilo vivo); tras
+      `exec()` → `dispose_top_level_widgets()` → `app.shutdown()`.
+    - Los `QObject` sin padre creados por la app llevan padre (`SessionState(parent=self)` en `MainWindow`); en
+      los tests, el fixture que los crea los borra (`ui_env`).
+    - `TaskRunner.submit()` arranca la tarea con `QTimer.singleShot(0)`: una señal encolada solo llega a los
+      slots conectados al emitirla, y una tarea instantánea podía terminar antes de que el llamador conectara.
   - **Recetas y Pasos 4–5 (bloque 3B):**
     - La receta es el `pipeline_manifest.json` de los pasos hechos (`PipelineSession.write_recipe`, que la relee
       y verifica). «Importar receta JSON» rellena los controles de cada pestaña (`recipe_changed`).
@@ -449,9 +493,39 @@ Estudio Mediso Nucline / InterViewXP, FFS, en `local_data/` (nunca se versiona; 
     `rotate_object`.
   - Hecho en la Fase 3: `config.DEFAULT_ANGLE_METHOD = "principal_axis"`.
 - ~~Fase 3~~: implementada (bloques 3A y 3B); ver «Recetas y Pasos 4–5» en la §7.
-- **Fase 4 (CI):** los tests GUI usan `QT_QPA_PLATFORM=offscreen`. El runner de Ubuntu necesita las
-  librerías de sistema de Qt (p. ej. `libegl1`, `libxkbcommon0`, `libfontconfig1`, `libdbus-1-3`, `libgl1`).
-  `cardiopytomo --self-test` sirve para validar el AppImage y el instalador sin archivos externos.
+- **Fase 4A (2026-11-29), lecciones del empaquetado (PyInstaller 6.22.3):**
+  - PyTomography abre sus tablas con `os.path.join(dirname(__file__), "..", "data")` (`io/_hu.py`,
+    `io/SPECT/_energy.py`). Dentro del PYZ ese directorio no existe en disco y en Linux la ruta con `..` falla:
+    el spec la recoge como `module_collection_mode={"pytomography": "pyz+py"}`. El autodiagnóstico lo comprueba
+    («data tables»: ME-LEHR, μ del plomo 2.834 mm⁻¹ y la ruta relativa de la librería).
+  - Exclusiones MEDIDAS (`test_no_excluded_module_is_imported_at_run_time` importa la app en un subproceso):
+    numba, llvmlite, pandas, cv2, rt_utils, spectarf, torchrbf, torchvision, sympy, networkx y los módulos Qt
+    no usados. `torch.testing._internal` NO se puede excluir: torch 2.15 lo importa al arrancar
+    (`torch.utils.checkpoint`).
+  - En Fedora, el plugin `platformthemes/libqgtk3.so` arrastraba GTK/GDK/Pango/Cairo/glycin/TinySPARQL, los
+    plugins vnc/tuio arrastraban QtNetwork + Kerberos + un segundo OpenSSL, y una referencia `ctypes` de torch,
+    el runtime HIP de AMD. `packaging/bundle_filter.py` los quita (83 binarios) y deja en el anfitrión X11/xcb
+    base, GL/EGL, Wayland, fontconfig/freetype, D-Bus y libstdc++/libgcc_s (lista de exclusión de AppImage).
+  - `--self-test` no carga Qt: los smoke tests usan también `--self-test --gui` con `QT_QPA_PLATFORM=offscreen`.
+  - Herramientas fijadas: appimagetool 1.9.1 y runtime tipo 2 `20251108`, por versión y SHA-256 (coinciden con
+    el `digest` publicado por GitHub). appimagetool necesita el comando `file` (no viene en `ubuntu:22.04`).
+  - Medido (2026-11-29): directorio de 1,1 GB (torch 507 MB, SimpleITK 259 MB, Qt 95 MB) → AppImage de 299 MB.
+    En Fedora 45 la glibc mínima sale 2.44 (solo validación local); en Ubuntu 22.04
+    (`build_in_container.sh`), **2.35** y `GLIBCXX_3.4.29`: Ubuntu 22.04+, Debian 12+ y Fedora 36+, pero no
+    RHEL 9 (2.34).
+  - Datos que PyInstaller no ve: `pydicom/data/urls.json` (pydicom lo lee al importarse) y
+    `awkward_cpp/lib/libawkward-cpu-kernels.so` (`ctypes`, vía uproot → PyTomography). El spec los incluye y
+    `check_bundle.py` los exige; los smoke tests sobre el ejecutable congelado los detectaron.
+  - `COLLECT` crea los enlaces de nivel superior (`libQt6X.so.6 -> PySide6/Qt/lib/...`) DESPUÉS del filtro,
+    también para las librerías quitadas: el spec borra los enlaces colgantes y `check_bundle.py` los prohíbe.
+  - Podman sin root: el `root` del contenedor ES el usuario del anfitrión; un `chown` a su UID dentro del
+    contenedor deja los archivos a nombre de un subuid. `build_in_container.sh` usa `0:0` en ese caso (si
+    ocurre, se arregla con `podman unshare chown -R 0:0 <ruta>`).
+- **Fase 4B (CI):** los tests GUI usan `QT_QPA_PLATFORM=offscreen` y necesitan fuentes (`fonts-dejavu-core`).
+  El runner de Ubuntu necesita las librerías de sistema de Qt (`libegl1`, `libgl1`, `libxkbcommon0`,
+  `libxkbcommon-x11-0`, `libxcb-cursor0` y demás `libxcb-*`, `libfontconfig1`, `libdbus-1-3`); el job de
+  release las instala también para que PyInstaller empaquete las utilidades xcb. Smoke tests:
+  `--appimage-extract-and-run --self-test` y `--self-test --gui`.
 - ~~Vistas ASNC~~ y ~~validación de los volteos Mediso~~: cerrados el 2026-11-29 (§5 y §8).
 - **GPU:** el test CUDA se salta con la torch CPU del `.venv`; ejecutarlo con `requirements-cuda.txt` en la
   RTX 3050 antes de la Fase 4.

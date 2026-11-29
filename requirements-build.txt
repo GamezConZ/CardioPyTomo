@@ -1,0 +1,11 @@
+# CardioPyTomo — herramientas de empaquetado. Van en un entorno LIMPIO (.venv-build/), nunca en el .venv de
+# desarrollo, que puede tener paquetes extra (el metapaquete PySide6, torchvision, opencv…) que acabarían
+# dentro del ejecutable:
+#
+#   python3.12 -m venv .venv-build
+#   .venv-build/bin/python -m pip install -r requirements-cpu.txt -r requirements-build.txt
+#   .venv-build/bin/python -m pip install . --no-deps
+#
+# Pillow (para el .ico de Windows) ya llega como dependencia de matplotlib, que se usa en ejecución.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10

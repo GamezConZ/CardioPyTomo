@@ -5,6 +5,7 @@
 
 # --- Entornos virtuales y cachés de Python ---------------------------
 .venv/
+.venv-build/
 venv/
 env/
 __pycache__/

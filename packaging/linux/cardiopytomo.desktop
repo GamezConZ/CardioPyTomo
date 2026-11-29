@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=CardioPyTomo
+GenericName=SPECT cardiac reconstruction
+GenericName[es]=Reconstrucción SPECT cardíaca
+Comment=SPECT reconstruction and cardiac reorientation with PyTomography. EXPERIMENTAL / RESEARCH USE ONLY — NOT FOR CLINICAL DIAGNOSIS
+Comment[es]=Reconstrucción SPECT y reorientación cardíaca con PyTomography. EXPERIMENTAL / RESEARCH USE ONLY — NOT FOR CLINICAL DIAGNOSIS
+Exec=cardiopytomo
+Icon=cardiopytomo
+Terminal=false
+Categories=Science;MedicalSoftware;
+Keywords=SPECT;nuclear medicine;myocardial perfusion;cardiac;OSEM;PyTomography;
+StartupWMClass=CardioPyTomo

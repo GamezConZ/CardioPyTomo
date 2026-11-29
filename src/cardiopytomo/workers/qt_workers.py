@@ -5,6 +5,11 @@
 Qt signals. :class:`TaskRunner` runs **one task at a time** on its own single-thread pool, because PyTomography's
 device and dtype are global state (CLAUDE.md §4). Signals are emitted from the worker thread and delivered queued
 to the UI thread.
+
+A queued signal only reaches the slots connected *when it is emitted*, so a task starts when control returns to the
+event loop: the caller of :meth:`TaskRunner.submit` connects its slots first, even for tasks that finish at once.
+Before the application quits, :meth:`TaskRunner.shutdown` cancels and waits for the running task (a worker thread
+is never left running while the widgets and the interpreter are torn down).
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from cardiopytomo.core.privacy import redact
 from cardiopytomo.core.progress import OperationCancelled
@@ -120,6 +125,7 @@ class TaskRunner(QObject):
         self._cancel_event = threading.Event()
         self._task: CoreTask | None = None
         self._signals: TaskSignals | None = None
+        self._closing = False
 
     @property
     def is_busy(self) -> bool:
@@ -140,11 +146,13 @@ class TaskRunner(QObject):
             **kwargs: Its arguments.
 
         Returns:
-            TaskSignals: Connect to them before control returns to the event loop.
+            TaskSignals: Connect to them before control returns to the event loop (the task starts then).
 
         Raises:
-            RuntimeError: If another task is running.
+            RuntimeError: If another task is running, or the runner was shut down.
         """
+        if self._closing:
+            raise RuntimeError("The task runner was shut down")
         if self.is_busy:
             raise RuntimeError(f"A task is already running: {self.current_name}")
         signals = TaskSignals(self)
@@ -154,8 +162,18 @@ class TaskRunner(QObject):
         signals.done.connect(self._on_done)
         self.busy_changed.emit(True)
         self.task_started.emit(name, signals)
-        self._pool.start(task)
+        QTimer.singleShot(0, self, lambda: self._start(task))
         return signals
+
+    def _start(self, task: CoreTask) -> None:
+        if task is not self._task:
+            return
+        if self._closing or task.cancel_event.is_set():  # cancelled before it started
+            logger.info("Task cancelled before it started: %s", task.name)
+            task.signals.cancelled.emit()
+            task.signals.done.emit()
+            return
+        self._pool.start(task)
 
     def cancel(self) -> None:
         """Asks the running task to stop at its next checkpoint."""
@@ -166,6 +184,25 @@ class TaskRunner(QObject):
     def wait(self, timeout_ms: int = -1) -> bool:
         """Blocks until the pool is idle (True) or the timeout expires (False)."""
         return self._pool.waitForDone(timeout_ms)
+
+    def shutdown(self, timeout_ms: int = -1) -> bool:
+        """Refuses new tasks, cancels the running one and waits for the pool (call before the application quits).
+
+        Cancellation takes effect at the task's next checkpoint (an OSEM subiteration, an export step); a step that
+        cannot be interrupted, such as ``rotate_object``, is waited for.
+
+        Args:
+            timeout_ms: Maximum wait in milliseconds; -1 waits until the task ends.
+
+        Returns:
+            bool: True when no task is left running.
+        """
+        self._closing = True
+        self.cancel()
+        self._pool.clear()
+        done = self._pool.waitForDone(timeout_ms)
+        logger.debug("Task runner shut down (%s)", "idle" if done else "a task is still running")
+        return done
 
     def _on_done(self) -> None:
         signals = self._signals

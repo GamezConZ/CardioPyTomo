@@ -1,15 +1,19 @@
 """Self-test of the scientific engine (Qt-free): ``Help → Self-test`` in the UI and ``cardiopytomo --self-test``.
 
 Runs the whole pipeline on the built-in synthetic phantom, without external files: environment report, compute
-device, simulated Mediso-like projections, OSEM with the ME-LEHR PSF, principal-axis reorientation against the
-phantom's known apex, and DICOM / NIfTI exports to a temporary folder verified on re-read. It validates an
-installation (e.g. the packaged AppImage or Windows build) in a few seconds.
+device, PyTomography's data tables, simulated Mediso-like projections, OSEM with the ME-LEHR PSF, principal-axis
+reorientation against the phantom's known apex, and DICOM / NIfTI exports to a temporary folder verified on
+re-read. It validates an installation (e.g. the packaged AppImage or Windows build) in a few seconds.
+
+The data-table check opens PyTomography's tables the way the library does (``os.path`` joins with ``..`` from its
+module folders), which only works when a packaged build keeps those folders on disk (CLAUDE.md, Phase 4).
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 import tempfile
 import threading
 import time
@@ -28,6 +32,8 @@ from cardiopytomo.core.progress import OperationCancelled, ProgressCallback, che
 logger = logging.getLogger(__name__)
 
 APEX_TOLERANCE_DEG = 10.0
+LEAD_MU_140KEV_PER_MM = 2.834
+"""Septal attenuation of lead at 140.5 keV from PyTomography's NIST table (CLAUDE.md §8)."""
 
 
 @dataclass(slots=True, eq=False)
@@ -69,6 +75,37 @@ class SelfTestReport:
         lines += [f"  [{'OK' if ok else 'FAIL'}] {name}: {detail}" for name, ok, detail in self.checks]
         lines.append(config.DISCLAIMER)
         return lines
+
+
+def check_data_tables() -> tuple[str, bool, str]:
+    """Checks that PyTomography's data tables are reachable, as the library and this application open them.
+
+    Returns:
+        tuple[str, bool, str]: (name, passed, detail) for the self-test report.
+    """
+    from cardiopytomo.core.collimator import septal_mu_per_mm
+
+    name = "data tables"
+    try:
+        runtime.import_pytomography()
+        from pytomography import io as pytomography_io
+        from pytomography.io.SPECT import collimator
+
+        row = collimator("ME-LEHR")
+        mu = septal_mu_per_mm("lead", 140.5)
+        library_path = os.path.join(  # the library's own idiom (io/_hu.py, io/SPECT/_energy.py)
+            os.path.dirname(os.path.abspath(pytomography_io.__file__)), "..", "data", "NIST_attenuation_data"
+        )
+        relative_ok = os.path.isfile(os.path.join(library_path, "lead.csv"))
+    except Exception as error:
+        return name, False, f"{type(error).__name__}: {error}"
+    ok = row["hole_diameter"] == 1.5 and abs(mu - LEAD_MU_140KEV_PER_MM) < 0.01 and relative_ok
+    return (
+        name,
+        ok,
+        f"ME-LEHR D {row['hole_diameter']} mm; lead mu(140.5 keV) {mu:.3f}/mm; "
+        f"library-relative paths {'ok' if relative_ok else 'MISSING'}",
+    )
 
 
 def run_self_test(
@@ -114,6 +151,8 @@ def run_self_test(
         step("device", False, str(error))
         result.elapsed_s = time.perf_counter() - started
         return result
+
+    step(*check_data_tables())
 
     check_cancelled(cancel_event, "self-test")
     report(progress, 0.05, "Self-test: synthetic phantom")

@@ -54,7 +54,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self.settings = settings or QSettings(config.ORGANIZATION, config.APP_NAME)
-        self.state = state or SessionState(device=self._initial_device())
+        self.state = state or SessionState(device=self._initial_device(), parent=self)
         self.runner = runner or TaskRunner(self)
         self.last_self_test: SelfTestReport | None = None
         self.self_test_dialog: SelfTestDialog | None = None
@@ -376,12 +376,13 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Saves the layout and stops a running task before closing."""
+        """Saves the layout, cancels the running task and waits for it, and closes the test viewer."""
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("console_visible", not self.console_dock.isHidden())
         if self.runner.is_busy:
-            self.runner.cancel()
-            self.runner.wait(10000)
+            self.statusBar().showMessage("Cerrando: esperando a que termine la tarea en curso…")
+            self.statusBar().repaint()
+        self.runner.shutdown()  # never leave a worker thread running while the application quits
         if self.test_viewer is not None:
             self.test_viewer.close()
         super().closeEvent(event)

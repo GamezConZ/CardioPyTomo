@@ -1,5 +1,6 @@
-# CardioPyTomo — dependencias comunes con versiones exactas verificadas (2026-11-29).
+# CardioPyTomo — dependencias de EJECUCIÓN con versiones exactas verificadas (2026-11-29).
 # No se instala solo: lo incluyen requirements-cpu.txt y requirements-cuda.txt, que fijan torch.
+# Las herramientas de desarrollo están en requirements-dev.txt y las de empaquetado en requirements-build.txt.
 # Si cambias una versión, actualiza pyproject.toml y ejecuta tests/test_pytomography_api.py.
 
 # Motor científico
@@ -15,7 +16,3 @@ matplotlib==3.11.2
 # Interfaz (PySide6-Essentials: sin WebEngine/Addons, AppImage más ligero)
 PySide6-Essentials==6.12.0
 pyqtgraph==0.14.0
-
-# Desarrollo y tests
-pytest==9.2.0
-ruff==0.17.6

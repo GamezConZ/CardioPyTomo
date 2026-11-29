@@ -18,6 +18,7 @@ def test_self_test_passes_on_cpu() -> None:
     assert report.passed, report.summary_lines()
     assert [name for name, _, _ in report.checks] == [
         "device",
+        "data tables",
         "phantom",
         "OSEM",
         "reorientation",
@@ -47,3 +48,19 @@ def test_self_test_can_be_cancelled() -> None:
 
     with pytest.raises(OperationCancelled):
         run_self_test("cpu", progress=progress, cancel_event=event)
+
+
+def test_data_table_check_fails_when_library_folders_are_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a packaged build without pytomography's module folders on disk, ``io/../data`` cannot be opened."""
+    import os
+
+    from cardiopytomo.core import diagnostics
+
+    name, ok, detail = diagnostics.check_data_tables()
+    assert ok and "library-relative paths ok" in detail
+    real_isfile = os.path.isfile
+    monkeypatch.setattr(
+        os.path, "isfile", lambda path: False if "NIST_attenuation_data" in str(path) else real_isfile(path)
+    )
+    name, ok, detail = diagnostics.check_data_tables()
+    assert name == "data tables" and not ok and "MISSING" in detail

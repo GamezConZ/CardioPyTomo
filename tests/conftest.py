@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,24 @@ def qapp() -> Any:
 
     app = QApplication.instance() or QApplication(["cardiopytomo-tests"])
     yield app
+    from cardiopytomo.ui.lifecycle import dispose_top_level_widgets
+
+    dispose_top_level_widgets()
+
+
+@pytest.fixture(autouse=True)
+def _dispose_qt_widgets() -> Iterator[None]:
+    """After every test, deletes the top-level widgets it left behind.
+
+    Qt objects must not outlive the QApplication: PySide6 would delete them at interpreter exit, which can crash
+    the process after every test has passed (see ``cardiopytomo.ui.lifecycle``).
+    """
+    yield
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from cardiopytomo.ui.lifecycle import dispose_top_level_widgets
+
+    dispose_top_level_widgets()
 
 
 @pytest.fixture
@@ -119,6 +138,8 @@ def ui_env(qapp: Any) -> Any:
     from cardiopytomo.workers.qt_workers import TaskRunner
 
     runner = TaskRunner()
-    yield SessionState(), runner
-    runner.cancel()
-    runner.wait(10000)
+    state = SessionState()
+    yield state, runner
+    runner.shutdown()
+    for qobject in (state, runner):  # parentless QObjects must not outlive the QApplication
+        qobject.deleteLater()

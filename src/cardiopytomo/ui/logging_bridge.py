@@ -8,8 +8,10 @@ DEBUG (CLAUDE.md §6). Python warnings, which PyTomography would otherwise silen
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import logging.handlers
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,10 +49,18 @@ class QtLogHandler(logging.Handler):
     def __init__(self, emitter: LogEmitter, level: int = logging.NOTSET) -> None:
         super().__init__(level)
         self.emitter = emitter
+        self.closed = False
         self.setFormatter(RedactingFormatter(LOG_FORMAT, CONSOLE_DATE_FORMAT))
+
+    def close(self) -> None:
+        """Stops emitting (records still in flight from other threads are dropped)."""
+        self.closed = True
+        super().close()
 
     def emit(self, record: logging.LogRecord) -> None:
         """Formats and emits a record (safe from any thread)."""
+        if self.closed:
+            return
         try:
             text = self.format(record)
             self.emitter.record_emitted.emit(record.levelno, record.name, text)
@@ -69,15 +79,26 @@ class LoggingSetup:
     file_handler: logging.Handler | None
     log_file: Path | None
     level: int
+    closed: bool = False
 
     def close(self) -> None:
-        """Removes the handlers from the root logger, closes the file and stops capturing warnings."""
+        """Removes the handlers, closes the file, disconnects the console and stops capturing warnings.
+
+        Called on ``QApplication.aboutToQuit`` and again after the event loop; the second call does nothing.
+        """
+        if self.closed:
+            return
+        self.closed = True
         root = logging.getLogger()
         for handler in (self.qt_handler, self.file_handler):
             if handler is not None:
                 root.removeHandler(handler)
                 handler.close()
         logging.captureWarnings(False)
+        # PySide6 warns when nothing is connected, and raises when the emitter was already deleted
+        with warnings.catch_warnings(), contextlib.suppress(RuntimeError, TypeError):
+            warnings.simplefilter("ignore", RuntimeWarning)
+            self.emitter.record_emitted.disconnect()
 
 
 def _remove_previous_handlers(root: logging.Logger) -> None:

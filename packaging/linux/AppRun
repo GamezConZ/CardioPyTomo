@@ -1,0 +1,9 @@
+#!/bin/sh
+# AppRun of CardioPyTomo: starts the PyInstaller one-folder build inside the AppImage.
+#
+# QT_QPA_PLATFORM is deliberately left alone: Qt picks Wayland or X11, and it can be overridden from outside
+# (QT_QPA_PLATFORM=xcb forces X11; QT_QPA_PLATFORM=offscreen runs without a display, as the smoke tests do).
+# PYTHONHOME / PYTHONPATH from the user's shell must not reach the bundled interpreter.
+HERE="$(dirname "$(readlink -f "$0")")"
+unset PYTHONHOME PYTHONPATH
+exec "$HERE/usr/lib/cardiopytomo/CardioPyTomo" "$@"
