@@ -43,12 +43,14 @@ REQUIRED_LINUX = (
     f"{INTERNAL}/PySide6/Qt/plugins/platforms/libqwayland.so",
     f"{INTERNAL}/PySide6/Qt/plugins/platforms/libqoffscreen.so",
     f"{INTERNAL}/PySide6/Qt/plugins/wayland-shell-integration/libxdg-shell.so",
-    f"{INTERNAL}/awkward_cpp/lib/libawkward-cpu-kernels.so",  # loaded with ctypes by awkward (via uproot)
 )
 REQUIRED_WINDOWS = (
     "CardioPyTomo.exe",
     f"{INTERNAL}/PySide6/plugins/platforms/qwindows.dll",
     f"{INTERNAL}/PySide6/plugins/platforms/qoffscreen.dll",
+)
+REQUIRED_GLOBS = (
+    f"{INTERNAL}/awkward_cpp/lib/*awkward-cpu-kernels*",  # loaded with ctypes by awkward (via uproot)
 )
 REQUIRED_LICENSES = ("licenses/README.txt", "licenses/CardioPyTomo/LICENSE")
 FORBIDDEN_FILE_PATTERNS = {
@@ -140,6 +142,7 @@ def audit(root: Path, *, licenses: bool) -> BundleReport:
     if licenses:
         required += REQUIRED_LICENSES
     failures += [f"missing: {item}" for item in required if not (root / item).exists()]
+    failures += [f"missing: {pattern}" for pattern in REQUIRED_GLOBS if not list(root.glob(pattern))]
     if licenses and not list(root.glob("licenses/PySide6*/LGPL-3.0.txt")):
         failures.append("missing: the LGPL-3.0 text of Qt for Python in licenses/")
 

@@ -47,8 +47,8 @@ Repositorio privado: https://github.com/GamezConZ/CardioPyTomo (rama `main`, rem
 | 2 | UI base: `main_window`, consola de logs, `qt_workers`, `slice_viewer` con overlays, autodiagnóstico | ✅ 2026-11-29 |
 | 3A | `core/pipeline.py`, tira EJEC/ELV/ELH, triplanar, informe de carga, Pasos 1–3 | ✅ 2026-11-29 |
 | 3B | Pasos 4–5, receta JSON (guardar / importar / ejecutar), flujo completo | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
-| 4A | Cierre limpio de Qt, CLI (`--self-test --gui`, `--report`), PyInstaller, AppImage local | ✅ 2026-11-29 (pendiente de prueba en pantalla) |
-| 4B | Windows (Inno Setup, `.zip`), `ci.yml` y `release.yml` | pendiente |
+| 4A | Cierre limpio de Qt, CLI (`--self-test --gui`, `--report`), PyInstaller, AppImage local | ✅ 2026-11-29 |
+| 4B | Windows (Inno Setup, `.zip`), `ci.yml` y `release.yml` | ✅ 2026-11-29 (pendiente del primer `workflow_dispatch` en GitHub) |
 
 Actualiza esta tabla al cerrar cada fase.
 
@@ -66,7 +66,7 @@ Actualiza esta tabla al cerrar cada fase.
 - Usa siempre el intérprete del venv:
 
 ```bash
-.venv/bin/python -m pytest                       # suite completa (~2 min, 373 tests, GUI offscreen incluida)
+.venv/bin/python -m pytest                       # suite completa (~2 min, 382 tests, GUI offscreen incluida)
 .venv/bin/python -m pytest -m "not slow"         # sin pipelines completos (~13 s)
 .venv/bin/python -m pytest -m gui                # solo tests de interfaz (offscreen)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
@@ -152,6 +152,11 @@ packaging/
   check_bundle.py      auditoría del onedir (requeridos, prohibidos, tamaños, glibc/GLIBCXX mínimos)
   collect_licenses.py  licencias de todo lo empaquetado → licenses/ (Qt: LGPL-3.0 + GPL-3.0 de packaging/licenses/)
   linux/               build_appimage.sh, build_in_container.sh, AppRun, cardiopytomo.desktop
+  windows/             installer.iss (UTF-8 con BOM), disclaimer.txt, build_windows.ps1, test_installer.ps1,
+                       get_innosetup.ps1 (Inno Setup 6.7.4 por SHA-256)
+  make_icons.py        .ico multirresolución desde el SVG (QtSvg + Pillow) → build/icons/cardiopytomo.ico
+  release_notes.md     plantilla de las notas de la release ({version})
+.github/workflows/     ci.yml (ruff + pytest, Ubuntu 22.04) y release.yml (check → linux + windows → publish)
 ```
 
 - Dependencias en un solo sentido: `ui → workers → core → config`.
@@ -521,11 +526,43 @@ Estudio Mediso Nucline / InterViewXP, FFS, en `local_data/` (nunca se versiona; 
   - Podman sin root: el `root` del contenedor ES el usuario del anfitrión; un `chown` a su UID dentro del
     contenedor deja los archivos a nombre de un subuid. `build_in_container.sh` usa `0:0` en ese caso (si
     ocurre, se arregla con `podman unshare chown -R 0:0 <ruta>`).
-- **Fase 4B (CI):** los tests GUI usan `QT_QPA_PLATFORM=offscreen` y necesitan fuentes (`fonts-dejavu-core`).
-  El runner de Ubuntu necesita las librerías de sistema de Qt (`libegl1`, `libgl1`, `libxkbcommon0`,
-  `libxkbcommon-x11-0`, `libxcb-cursor0` y demás `libxcb-*`, `libfontconfig1`, `libdbus-1-3`); el job de
-  release las instala también para que PyInstaller empaquete las utilidades xcb. Smoke tests:
-  `--appimage-extract-and-run --self-test` y `--self-test --gui`.
+- **Fase 4B (2026-11-29), Windows y GitHub Actions:**
+  - CI: los tests GUI usan `QT_QPA_PLATFORM=offscreen` y necesitan fuentes (`fonts-dejavu-core`) y las librerías
+    de sistema de Qt (`libegl1`, `libgl1`, `libxkbcommon0`, `libxcb-cursor0` y demás `libxcb-*`,
+    `libfontconfig1`, `libdbus-1-3`). El job de release las instala también para que PyInstaller empaquete las
+    utilidades xcb. Reproducir el job en un contenedor `ubuntu:22.04` (Python 3.12 de deadsnakes) antes de
+    subirlo detectó los dos fallos de la línea siguiente.
+  - **Máquinas sin GPU** (los runners): al importarse, PyTomography imprime por **stdout** «PyTomography did not
+    find a GPU…» (con GPU NVIDIA el aviso empieza por `WARNING` y va a stderr). Un test que compare la salida
+    de un subproceso debe mirar la última línea.
+  - Acciones fijadas por SHA de commit (verificadas con la API el 2026-11-29): checkout v7.0.1, setup-python
+    v7.1.0, upload-artifact v7.0.2, download-artifact v8.0.2 (todas `node24`). Permisos: solo lectura por
+    defecto; los cuatro jobs de `release.yml` tienen `contents: write`, pero `GH_TOKEN` solo se da a los pasos
+    `gh release` (lo vigila `test_release_workflow`).
+  - Inno Setup 6.7.4 desde la release oficial de jrsoftware/issrc, fijado por SHA-256 (Chocolatey no tiene esa
+    versión; la serie 7.x existe, pero el `.iss` está escrito para la 6). `installer.iss` y `disclaimer.txt`
+    van en UTF-8 **con BOM** (el «—» del descargo); los `.ps1`, en **ASCII** (Windows PowerShell 5.1 lee los
+    scripts sin BOM como ANSI).
+  - `.exe` sin consola: los smoke tests usan `--report` y `Start-Process -PassThru` con `WaitForExit(timeout)`:
+    un error no capturado de un ejecutable sin consola abre un diálogo que esperaría un clic indefinidamente.
+  - El desinstalador de Inno se relanza desde una copia temporal y vuelve enseguida: `test_installer.ps1`
+    espera a que desaparezcan los archivos.
+  - Recurso de versión del `.exe` (`VSVersionInfo` en el spec, con el descargo en `Comments`), validado en
+    Linux sustituyendo `win32api`.
+  - **Cuota de *artifacts* (500 MB en un repositorio privado con el plan Free) frente a ~1 GB de paquetes por run:**
+    los jobs `linux` y `windows` suben sus paquetes ya probados directamente al borrador de la release
+    (`gh release upload --clobber`, con 3 intentos), que no cuenta en esa cuota. Solo los `SHA256SUMS` viajan
+    como *artifacts* (`sha256sums-linux` y `sha256sums-windows`). `publish` descarga los paquetes del borrador,
+    los verifica con esas sumas, sube el `SHA256SUMS` unificado, comprueba que el borrador tiene exactamente
+    esos 4 archivos y solo publica en los runs de tag (`GITHUB_EVENT_NAME == push`).
+  - Runs manuales: borrador temporal **`ci-test`**, que `check` borra y recrea en cada run (prerelease, con
+    `--target` al commit). Nunca se publica, así que el tag `ci-test` no llega a existir. Los runs manuales
+    comparten el grupo de concurrencia `release-ci-test`. Se prueba con
+    `gh release download ci-test --dir dist/ci-run` y se borra con `gh release delete ci-test --yes`.
+    La lógica bash de `check` y `publish` se probó en local con un `gh` simulado (borrador nuevo y reutilizado,
+    paquete corrupto, asset sobrante, release ya publicada, tag distinto de `__version__`).
+  - No validado en local: actionlint, el análisis de los `.ps1` con `pwsh` (el test se salta sin `pwsh`; en
+    los runners de GitHub sí corre) ni la compilación del `.iss`. Los valida el primer `workflow_dispatch`.
 - ~~Vistas ASNC~~ y ~~validación de los volteos Mediso~~: cerrados el 2026-11-29 (§5 y §8).
 - **GPU:** el test CUDA se salta con la torch CPU del `.venv`; ejecutarlo con `requirements-cuda.txt` en la
   RTX 3050 antes de la Fase 4.

@@ -205,7 +205,8 @@ def test_import_silences_warnings_globally() -> None:
     env = {key: value for key, value in os.environ.items() if key != "PYTHONWARNINGS"}
     code = "import warnings, pytomography; f = warnings.filters[0]; print(f[0], f[2].__name__)"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env)
-    assert result.stdout.strip() == "ignore Warning"
+    # last line: on a machine without a GPU, importing PyTomography prints a notice to stdout first
+    assert result.stdout.strip().splitlines()[-1] == "ignore Warning"
 
 
 def test_nist_tables_ship_with_pytomography() -> None:

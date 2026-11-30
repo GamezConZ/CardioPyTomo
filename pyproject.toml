@@ -122,6 +122,7 @@ known-first-party = ["cardiopytomo"]
 "src/cardiopytomo/ui/**" = ["TID251"]
 "src/cardiopytomo/workers/**" = ["TID251"]
 "src/cardiopytomo/main.py" = ["TID251"]
+"packaging/**" = ["TID251"]  # build tools (make_icons.py renders the icon with QtSvg), not the Qt-free core
 "tests/**" = ["TID251", "D"]
 
 [tool.ruff.format]

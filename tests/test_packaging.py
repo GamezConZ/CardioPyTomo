@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -25,6 +26,9 @@ import check_bundle  # noqa: E402
 import collect_licenses  # noqa: E402
 
 linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux packaging")
+WINDOWS = PACKAGING / "windows"
+WORKFLOWS = ROOT / ".github" / "workflows"
+ACTION_PIN = re.compile(r"^(actions/(checkout|setup-python|upload-artifact|download-artifact))@[0-9a-f]{40}$")
 
 
 # ---------------------------------------------------------------- spec and requirements
@@ -150,9 +154,10 @@ def test_license_texts_are_the_canonical_ones() -> None:
 # ---------------------------------------------------------------- bundle filter
 @linux_only
 def test_needed_libraries_reads_dt_needed() -> None:
-    import _ctypes
+    import PySide6
 
-    assert any(name.startswith("libffi") for name in bundle_filter.needed_libraries(_ctypes.__file__))
+    qtcore = next(Path(PySide6.__file__).parent.glob("QtCore*.so"))
+    assert "libQt6Core.so.6" in bundle_filter.needed_libraries(qtcore)
     assert bundle_filter.needed_libraries(__file__) == []  # not an ELF file
 
 
@@ -227,6 +232,9 @@ def _fake_bundle(root: Path, top_level: list[str]) -> Path:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"")
+    kernels = bundle / "_internal" / "awkward_cpp" / "lib" / "libawkward-cpu-kernels.so"
+    kernels.parent.mkdir(parents=True, exist_ok=True)
+    kernels.write_bytes(b"")
     manifest = {"name": "CardioPyTomo", "version": "0.0.0", "platform": "linux", "python": "3.12.0"}
     manifest |= {"excluded_modules": ["pandas", "PySide6.QtQml"], "top_level": top_level}
     (bundle / "bundle-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -260,3 +268,201 @@ def test_collect_licenses(tmp_path: Path) -> None:
     assert "base_library.zip" not in readme and "Other bundled" not in readme  # everything was attributed
     assert not any(line.startswith("json") for line in lines)  # standard library: covered by Python's license
     assert check_bundle.audit(bundle, licenses=True).failures == []
+
+
+# ---------------------------------------------------------------- Windows
+@pytest.mark.gui
+def test_make_icons_writes_every_ico_size(qapp: Any, tmp_path: Path) -> None:
+    import make_icons
+    from PIL import Image
+
+    ico = make_icons.write_ico(tmp_path / "icons" / "cardiopytomo.ico")
+    with Image.open(ico) as image:
+        assert set(image.info["sizes"]) == {(size, size) for size in make_icons.ICO_SIZES}
+        image.size = (16, 16)
+        image.load()
+        assert image.getpixel((8, 8))[3] == 255  # drawn at 16 px, opaque inside the rounded square
+
+
+def _iss() -> tuple[str, dict[str, str]]:
+    raw = (WINDOWS / "installer.iss").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")  # UTF-8 with BOM: Inno Setup reads the em dash of the disclaimer
+    text = raw.decode("utf-8-sig")
+    setup = text.split("[Setup]", 1)[1].split("\n[", 1)[0]
+    directives = dict(
+        line.strip().split("=", 1)
+        for line in setup.splitlines()
+        if "=" in line and not line.lstrip().startswith(";")
+    )
+    return text, directives
+
+
+def test_installer_script() -> None:
+    text, setup = _iss()
+    assert setup["PrivilegesRequired"] == "lowest"
+    assert set(setup["PrivilegesRequiredOverridesAllowed"].split()) == {"commandline", "dialog"}
+    assert re.fullmatch(r"\{\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}", setup["AppId"])
+    assert setup["Compression"].startswith("lzma2") and setup["SolidCompression"] == "yes"
+    assert setup["ArchitecturesInstallIn64BitMode"] == "x64compatible"
+    assert setup["DefaultDirName"].startswith("{autopf}")
+    assert (WINDOWS / setup["LicenseFile"].replace("\\", "/")).resolve() == (ROOT / "LICENSE").resolve()
+    assert setup["AppVersion"] == "{#AppVersion}" and "#error" in text  # injected with /DAppVersion=
+    assert setup["OutputBaseFilename"] == "{#AppName}-{#AppVersion}-win64-setup"
+    assert f'#define Disclaimer "{config.DISCLAIMER}"' in text
+    assert "{autoprograms}\\{#AppName}" in text  # Start menu shortcut
+    assert "[UninstallDelete]" not in text  # preferences and logs are kept on purpose
+    disclaimer = (WINDOWS / setup["InfoBeforeFile"]).read_bytes()
+    assert disclaimer.startswith(b"\xef\xbb\xbf") and config.DISCLAIMER in disclaimer.decode("utf-8-sig")
+
+
+def test_powershell_scripts_are_ascii_and_strict() -> None:
+    for script in WINDOWS.glob("*.ps1"):
+        raw = script.read_bytes()
+        assert raw.isascii(), script.name  # Windows PowerShell 5.1 reads BOM-less scripts as ANSI
+        text = raw.decode()
+        assert '$ErrorActionPreference = "Stop"' in text and "Set-StrictMode -Version Latest" in text, (
+            script.name
+        )
+
+
+def test_windows_build_script_smoke_tests_the_frozen_executable() -> None:
+    text = (WINDOWS / "build_windows.ps1").read_text(encoding="ascii")
+    assert "Start-Process" in text and "-PassThru" in text and "ExitCode" in text and "WaitForExit" in text
+    assert '@("--self-test")' in text and '@("--self-test", "--gui")' in text and '"--report"' in text
+    assert 'QT_QPA_PLATFORM = "offscreen"' in text
+    assert "make_icons.py" in text and "collect_licenses.py" in text and "check_bundle.py" in text
+    assert '"/DAppVersion=$Version"' in text and "win64-portable.zip" in text and "SHA256SUMS" in text
+
+
+def test_installer_test_matches_the_installer() -> None:
+    _, setup = _iss()
+    text = (WINDOWS / "test_installer.ps1").read_text(encoding="ascii")
+    assert f'$AppId = "{setup["AppId"][1:]}"' in text  # the {{ of the .iss escapes one brace
+    assert '"/CURRENTUSER"' in text and '"/VERYSILENT"' in text and "--self-test" in text
+    assert "kept-after-uninstall" in text  # user data must survive the uninstallation
+
+
+def test_inno_setup_is_pinned() -> None:
+    text = (WINDOWS / "get_innosetup.ps1").read_text(encoding="ascii")
+    assert re.search(r'^\$Sha256 = "[0-9a-f]{64}"$', text, re.M)
+    assert '$Version = "6.7.4"' in text and "Get-FileHash" in text
+
+
+def test_powershell_scripts_parse() -> None:
+    pwsh = shutil.which("pwsh")
+    if pwsh is None:
+        pytest.skip("PowerShell (pwsh) is not installed")
+    for script in WINDOWS.glob("*.ps1"):
+        command = (
+            "$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("
+            f"'{script}', [ref]$null, [ref]$errors); if ($errors) {{ $errors | Out-String; exit 1 }}"
+        )
+        result = subprocess.run([pwsh, "-NoProfile", "-Command", command], capture_output=True, text=True)
+        assert result.returncode == 0, (script.name, result.stdout, result.stderr)
+
+
+# ---------------------------------------------------------------- GitHub Actions
+def _workflow(name: str) -> dict[str, Any]:
+    import yaml
+
+    data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    data["on"] = data.pop(True, data.get("on"))  # YAML 1.1 reads the key "on" as true
+    return data
+
+
+def _steps_text(job: dict[str, Any]) -> str:
+    return "\n".join(str(step.get("run", "")) for step in job["steps"])
+
+
+def _uses(workflow: dict[str, Any]) -> list[str]:
+    return [step["uses"] for job in workflow["jobs"].values() for step in job["steps"] if "uses" in step]
+
+
+def test_ci_workflow() -> None:
+    ci = _workflow("ci.yml")
+    assert ci["on"]["push"]["branches"] == ["main"] and "pull_request" in ci["on"]
+    assert ci["on"]["push"]["paths-ignore"] == ci["on"]["pull_request"]["paths-ignore"] == ["**.md"]
+    assert ci["permissions"] == {"contents": "read"}
+    job = ci["jobs"]["test"]
+    assert job["runs-on"] == "ubuntu-22.04" and job["env"]["QT_QPA_PLATFORM"] == "offscreen"
+    setup_python = next(step for step in job["steps"] if "setup-python" in step.get("uses", ""))
+    assert setup_python["with"]["python-version"] == "3.12" and setup_python["with"]["cache"] == "pip"
+    text = _steps_text(job)
+    for package in ("fonts-dejavu-core", "libegl1", "libxkbcommon0", "libxcb-cursor0", "libfontconfig1"):
+        assert package in text, package
+    assert "requirements-dev.txt" in text and "ruff check ." in text and "ruff format --check ." in text
+    assert "python -m pytest" in text and 'exit "$status"' in text
+    assert all(ACTION_PIN.match(uses) for uses in _uses(ci)), _uses(ci)
+
+
+def _step_index(job: dict[str, Any], needle: str) -> int:
+    return next(i for i, step in enumerate(job["steps"]) if needle in str(step.get("run", "")))
+
+
+def test_release_workflow() -> None:
+    release = _workflow("release.yml")
+    assert release["on"]["push"]["tags"] == ["v*.*.*"] and "workflow_dispatch" in release["on"]
+    assert release["permissions"] == {"contents": "read"}
+    assert release["env"]["TEST_DRAFT"] == "ci-test"
+    assert "'ci-test'" in release["concurrency"]["group"]  # manual runs share the test draft
+    jobs = release["jobs"]
+    assert set(jobs) == {"check", "linux", "windows", "publish"}
+    assert jobs["linux"]["runs-on"] == "ubuntu-22.04" and jobs["windows"]["runs-on"] == "windows-latest"
+    assert jobs["linux"]["needs"] == jobs["windows"]["needs"] == "check"
+    assert set(jobs["publish"]["needs"]) == {"check", "linux", "windows"}
+
+    # Every job writes to the draft release, but only the "gh release" steps get the token.
+    assert all(job["permissions"] == {"contents": "write"} for job in jobs.values())
+    assert "secrets." not in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    for name, job in jobs.items():
+        assert "github.token" not in str(job.get("env", {})), name
+        for step in job["steps"]:
+            if "github.token" in str(step):
+                assert step["env"]["GH_TOKEN"] == "${{ github.token }}", (name, step.get("name"))
+                assert "gh release" in step["run"] and "uses" not in step, (name, step.get("name"))
+
+    check = _steps_text(jobs["check"])
+    assert '"$GITHUB_EVENT_NAME" == "push"' in check and 'GITHUB_REF_NAME" != "v$version"' in check
+    assert 'tag="$TEST_DRAFT"' in check and "release=false" in check
+    assert "--draft --verify-tag" in check  # tag runs: the draft of the existing tag
+    assert '--draft --prerelease --target "$GITHUB_SHA"' in check  # manual runs: a fresh ci-test draft
+    assert 'gh release delete "$TAG"' in check
+
+    # The packages go straight to the draft release, after their smoke tests; never through artifacts.
+    linux, windows = jobs["linux"], jobs["windows"]
+    linux_text, windows_text = _steps_text(linux), _steps_text(windows)
+    assert "libxcb-cursor0" in linux_text and "build_appimage.sh" in linux_text
+    assert '"$appimage" --appimage-extract-and-run --self-test' in linux_text
+    assert 'QT_QPA_PLATFORM=offscreen "$appimage" --appimage-extract-and-run --self-test --gui' in linux_text
+    for script in ("get_innosetup.ps1", "build_windows.ps1", "test_installer.ps1"):
+        assert script in windows_text, script
+    for job, packages, tested_by in (
+        (linux, ["x86_64.AppImage"], "--self-test --gui"),
+        (windows, ["win64-setup.exe", "win64-portable.zip"], "test_installer.ps1"),
+    ):
+        upload = _step_index(job, "gh release upload")
+        assert upload > _step_index(job, tested_by)
+        step = job["steps"][upload]
+        assert step["env"]["TAG"] == "${{ needs.check.outputs.tag }}" and "--clobber" in step["run"]
+        assert all(package in step["run"] for package in packages)
+    assert windows["steps"][_step_index(windows, "gh release upload")]["shell"] == "bash"
+    uploads = [
+        step for job in jobs.values() for step in job["steps"] if "upload-artifact" in step.get("uses", "")
+    ]
+    assert sorted(step["with"]["name"] for step in uploads) == ["sha256sums-linux", "sha256sums-windows"]
+    assert all(str(step["with"]["path"]).endswith("/SHA256SUMS") for step in uploads)  # one small file each
+    assert all(str(step["with"]["retention-days"]).endswith("3 }}") for step in uploads)
+
+    publish = jobs["publish"]
+    download = next(step for step in publish["steps"] if "download-artifact" in step.get("uses", ""))
+    assert download["with"]["pattern"] == "sha256sums-*"
+    publish_text = _steps_text(publish)
+    assert 'gh release download "$TAG"' in publish_text and "sha256sum --check ../SHA256SUMS" in publish_text
+    assert 'gh release upload "$TAG" SHA256SUMS' in publish_text
+    # Only one step publishes, and only on tag runs: the ci-test draft is never published.
+    publishers = [
+        step for job in jobs.values() for step in job["steps"] if "--draft=false" in str(step.get("run", ""))
+    ]
+    assert len(publishers) == 1 and publishers[0]["if"] == "needs.check.outputs.release == 'true'"
+    assert publishers[0] in publish["steps"]
+    assert all(ACTION_PIN.match(uses) for uses in _uses(release)), _uses(release)

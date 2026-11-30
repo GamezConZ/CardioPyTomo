@@ -34,7 +34,10 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, co
 
 ROOT = Path(SPECPATH).resolve().parents[1]  # noqa: F821 (SPECPATH is defined by PyInstaller)
 sys.path.insert(0, str(ROOT / "packaging"))
+sys.path.insert(0, str(ROOT / "src"))
 from bundle_filter import filter_linux_binaries  # noqa: E402
+
+from cardiopytomo import config  # noqa: E402  (pure constants: names and the disclaimer)
 NAME = "CardioPyTomo"
 VERSION = re.search(
     r'__version__\s*=\s*"([^"]+)"', (ROOT / "src" / "cardiopytomo" / "__init__.py").read_text(encoding="utf-8")
@@ -103,7 +106,7 @@ DROP = [
         r"\.(lib|a)$",
         r"^pydicom/data/(test_files|charset_files|palettes)/",  # DICOM samples; pydicom needs only its .json
         r"/tests?/",
-        r"^PySide6/Qt/translations/(?!qt(base)?_(es|en)\.qm$)",
+        r"^PySide6/(Qt/)?translations/(?!qt(base)?_(es|en)\.qm$)",  # Qt/translations on Linux, translations on Windows
     )
 ]
 
@@ -123,6 +126,40 @@ if sys.platform.startswith("linux"):
 
 pyz = PYZ(a.pure)  # noqa: F821
 icon = ROOT / "build" / "icons" / "cardiopytomo.ico"  # made by packaging/make_icons.py (Windows build)
+version_file = None
+if WINDOWS:  # file properties of CardioPyTomo.exe: version, publisher and the disclaimer
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    numbers = (*(int(part) for part in re.findall(r"\d+", VERSION)[:3]), 0, 0, 0, 0)[:4]
+    strings = {
+        "CompanyName": config.ORGANIZATION,
+        "FileDescription": f"{NAME}: SPECT reconstruction and cardiac reorientation",
+        "FileVersion": VERSION,
+        "InternalName": NAME,
+        "OriginalFilename": f"{NAME}.exe",
+        "ProductName": NAME,
+        "ProductVersion": VERSION,
+        "LegalCopyright": "MIT License",
+        "Comments": config.DISCLAIMER,
+    }
+    info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[
+            StringFileInfo([StringTable("040904B0", [StringStruct(k, v) for k, v in strings.items()])]),
+            VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+        ],
+    )
+    version_file = ROOT / "build" / "windows-version-info.txt"
+    version_file.parent.mkdir(parents=True, exist_ok=True)
+    version_file.write_text(str(info), encoding="utf-8")
 exe = EXE(  # noqa: F821
     pyz,
     a.scripts,
@@ -136,6 +173,7 @@ exe = EXE(  # noqa: F821
     console=False,
     disable_windowed_traceback=False,
     icon=str(icon) if WINDOWS and icon.is_file() else None,
+    version=str(version_file) if version_file else None,
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=NAME)  # noqa: F821
 BUNDLE = Path(DISTPATH) / NAME  # noqa: F821 (DISTPATH is defined by PyInstaller)

@@ -21,11 +21,12 @@ de PyTomography.
 | 0 | Estructura del repositorio, entorno y verificación de la API de PyTomography 4.0 | ✅ |
 | 1 | Motor científico (`core/`) y tests con fantoma sintético y mock Mediso | ✅ |
 | 2 | Interfaz base, visor de cortes interactivo, consola técnica y ejecución en segundo plano | ✅ |
-| 3 | Las 5 pestañas del flujo de trabajo y las recetas JSON | ✅ (en prueba) |
-| 4 | Empaquetado (AppImage, instalador Windows) y GitHub Actions | pendiente |
+| 3 | Las 5 pestañas del flujo de trabajo y las recetas JSON | ✅ |
+| 4 | Empaquetado (AppImage, instalador Windows y `.zip`) y GitHub Actions | ✅ (pendiente del primer run en GitHub) |
 
-Los cinco pasos del flujo, la consola técnica, el autodiagnóstico y las recetas JSON (guardar, importar y
-ejecutar) ya funcionan. Falta el empaquetado (Fase 4).
+Los cinco pasos del flujo, la consola técnica, el autodiagnóstico, las recetas JSON y el empaquetado ya
+funcionan. Hay un AppImage para Linux y un instalador y un `.zip` portable para Windows; GitHub Actions los
+compila, prueba y publica.
 
 ## Flujo de trabajo (5 pasos)
 
@@ -165,14 +166,88 @@ en RHEL/Rocky/Alma 9, que traen glibc 2.34.
 El AppImage usa las librerías gráficas del sistema anfitrión (X11/xcb base, OpenGL/EGL, Wayland, fontconfig,
 D-Bus, libstdc++) para que coincidan siempre con sus drivers. Las demás dependencias van dentro.
 
-- **Windows** *(Bloque 4B, pendiente)*: el mismo spec de PyInstaller más un instalador de Inno Setup
-  (`packaging/windows/installer.iss`) y un `.zip` portable.
+### Windows
 
-## CI/CD *(Fase 4, pendiente)*
+Mismo spec de PyInstaller, un instalador de Inno Setup 6 y un `.zip` portable. En PowerShell:
 
-- `ci.yml`: `ruff` + `pytest` con PyTorch CPU en Linux, en cada push y pull request.
-- `release.yml`: se lanza con tags `v*.*.*` o manualmente. Compila el AppImage (`ubuntu-22.04`) y el
-  instalador/ZIP (`windows-latest`) y los publica en GitHub Releases.
+```powershell
+py -3.12 -m venv .venv-build
+.venv-build\Scripts\python.exe -m pip install -r requirements-cpu.txt -r requirements-build.txt
+$iscc = packaging\windows\get_innosetup.ps1      # Inno Setup 6.7.4, fijado por SHA-256
+packaging\windows\build_windows.ps1 -Iscc $iscc
+packaging\windows\test_installer.ps1 -Installer (Resolve-Path dist\CardioPyTomo-*-win64-setup.exe).Path
+```
+
+`build_windows.ps1` sigue estos pasos:
+
+1. Genera el icono `.ico` desde el SVG (`packaging/make_icons.py`).
+2. Compila con PyInstaller, recoge las licencias y audita el resultado.
+3. Prueba el `.exe` congelado con `--self-test` y `--self-test --gui`. Como no tiene consola, lee el informe
+   (`--report`) y el código de salida.
+4. Crea `dist/CardioPyTomo-<versión>-win64-portable.zip`, `dist/CardioPyTomo-<versión>-win64-setup.exe` y
+   `dist/SHA256SUMS`.
+
+`test_installer.ps1` instala en silencio para el usuario actual, ejecuta el autodiagnóstico del programa
+instalado y lo desinstala.
+
+**El instalador:**
+
+- Instala por usuario, sin permisos de administrador (`%LOCALAPPDATA%\Programs\CardioPyTomo`). Un
+  administrador puede elegir instalarlo para todos los usuarios.
+- Crea un acceso en el menú Inicio y, opcionalmente, en el escritorio.
+- Al desinstalar **conserva** las preferencias y los logs (`%LOCALAPPDATA%\CardioPyTomo`).
+
+**SmartScreen.** Los ejecutables no están firmados, así que Windows puede mostrar «Windows protegió su PC». Para
+continuar: «Más información» → «Ejecutar de todas formas». Requiere Windows 10 (1809+) u 11, x64.
+
+## CI/CD
+
+- **`ci.yml`** se lanza en cada push a `main` y en cada pull request; los cambios que solo tocan `*.md` no lo
+  disparan. Corre en Ubuntu 22.04 con Python 3.12: `ruff check`, `ruff format --check` y `pytest`, incluidos los
+  tests de interfaz sin pantalla. El job falla si el proceso de pytest no termina con código 0.
+- **`release.yml`** se lanza con tags `v*.*.*` o a mano (`workflow_dispatch`):
+  - `check`: comprueba que el tag coincide con `__version__` y crea la release en borrador. En un run manual crea
+    el borrador temporal `ci-test`.
+  - `linux`: AppImage en Ubuntu 22.04 (glibc 2.35), auditado y probado con
+    `--appimage-extract-and-run --self-test` y `--self-test --gui`.
+  - `windows`: instalador y `.zip`, con smoke tests del `.exe` y una prueba real de
+    instalación → autodiagnóstico → desinstalación.
+  - Cada job de build sube sus paquetes, ya probados, directamente al borrador (`gh release upload --clobber`).
+  - `publish`: descarga los paquetes del borrador, los verifica con los `SHA256SUMS` de los builds, añade un
+    `SHA256SUMS` unificado y publica la release solo si todo lo anterior pasó.
+- Los paquetes (~1 GB por run) no pasan por los *artifacts* de Actions, cuya cuota es de 500 MB en un repositorio
+  privado con el plan Free; los assets de una release no cuentan en esa cuota. Solo viajan como *artifacts* los
+  `SHA256SUMS` (unos bytes).
+- En una ejecución manual no se publica nada: los paquetes quedan en el borrador `ci-test` (marcado como
+  prerelease), que cada run manual borra y vuelve a crear. Al no publicarse, el tag `ci-test` no llega a existir.
+- Las acciones están fijadas por SHA de commit. Todos los jobs tienen `contents: write` (borrador, subidas y
+  publicación), pero el token solo llega a los pasos que ejecutan `gh release`: los de build y prueba no lo ven.
+
+Probar el pipeline antes de etiquetar (requiere [GitHub CLI](https://cli.github.com/) y que los workflows ya
+estén en `main`):
+
+```bash
+gh workflow run release.yml --ref main                     # lanza el run manual
+sleep 10                                                   # el run tarda unos segundos en aparecer
+RUN_ID="$(gh run list --workflow release.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')"
+gh run watch "$RUN_ID" --exit-status                       # check → linux + windows → publish
+gh run view "$RUN_ID" --log-failed                         # si algo falla
+gh release download ci-test --dir dist/ci-run              # AppImage, instalador, zip y SHA256SUMS
+(cd dist/ci-run && sha256sum --check SHA256SUMS)
+gh release delete ci-test --yes                            # borra el borrador de prueba
+```
+
+Publicar una versión (el tag debe coincidir con `__version__`):
+
+```bash
+git tag -a v0.1.0 -m "CardioPyTomo 0.1.0"
+git push origin v0.1.0
+gh run watch "$(gh run list --workflow release.yml --event push --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
+gh release view v0.1.0
+```
+
+Si un job falla, la release queda en borrador sin publicar: al relanzar el run se reutiliza y sus paquetes se
+sustituyen. Para descartarla: `gh release delete v0.1.0 --yes`.
 
 ## Estructura
 
@@ -191,11 +266,13 @@ CardioPyTomo/
 │   ├── core/                 # motor científico, sin Qt
 │   ├── workers/              # hilos Qt
 │   └── ui/                   # ventana, pestañas y widgets PySide6
+├── .github/workflows/        # ci.yml y release.yml
 ├── packaging/
 │   ├── pyinstaller/          # spec, lanzador y runtime hook
 │   ├── linux/                # AppImage: build_appimage.sh, build_in_container.sh, AppRun, .desktop
+│   ├── windows/              # installer.iss, build_windows.ps1, test_installer.ps1, get_innosetup.ps1
 │   ├── licenses/             # textos LGPL-3.0 / GPL-3.0 (Qt)
-│   └── check_bundle.py  collect_licenses.py  bundle_filter.py
+│   └── check_bundle.py  collect_licenses.py  bundle_filter.py  make_icons.py  release_notes.md
 └── tests/
 ```
 

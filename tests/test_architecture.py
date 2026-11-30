@@ -46,7 +46,8 @@ def test_importing_core_does_not_load_qt() -> None:
         f"print(sorted(m for m in sys.modules if m.split('.')[0] in {FORBIDDEN_ROOTS!r}))\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert result.stdout.strip() == "[]"
+    # last line: on a machine without a GPU, importing PyTomography prints a notice to stdout first
+    assert result.stdout.strip().splitlines()[-1] == "[]"
 
 
 def test_expected_skeleton_exists() -> None:

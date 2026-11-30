@@ -32,7 +32,7 @@ LICENSE_NAME = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|AUTHORS|COPYRIGHT)([._-]
 QT_DISTRIBUTIONS = {"pyside6-essentials", "shiboken6"}
 VENDORED = re.compile(r"-[0-9a-f]{8}[.-]")
 """Hash-suffixed libraries vendored by a wheel (auditwheel): covered by that wheel's licenses."""
-OWN_LIBRARIES = re.compile(r"^lib(python\d|pyside6|shiboken6)")
+OWN_LIBRARIES = re.compile(r"^(lib)?(python\d|pyside6|shiboken6)", re.IGNORECASE)
 PYINSTALLER_INTERNALS = re.compile(r"^(_pyi|_sysconfigdata|pyimod|pyi_)")
 QT_NOTE = """Qt for Python ({name}) and the Qt libraries it contains are used under the GNU Lesser General Public
 License version 3 (LGPL-3.0; it incorporates the GPL-3.0, both texts are in this folder).
@@ -170,7 +170,9 @@ def collect(bundle: Path) -> list[str]:
     internal = bundle / "_internal"
     system_libraries = sorted(
         path.name
-        for path in (internal.glob("*.so*") if internal.is_dir() else ())
+        for path in (
+            sorted(internal.glob("*.so*")) + sorted(internal.glob("*.dll")) if internal.is_dir() else ()
+        )
         if not path.is_symlink() and not VENDORED.search(path.name) and not OWN_LIBRARIES.match(path.name)
     )
     if system_libraries:

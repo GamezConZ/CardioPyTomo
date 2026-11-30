@@ -1,0 +1,13 @@
+﻿CardioPyTomo — información importante / important information
+
+EXPERIMENTAL / RESEARCH USE ONLY — NOT FOR CLINICAL DIAGNOSIS
+
+CardioPyTomo es software experimental para investigación: reconstrucción SPECT con PyTomography y
+reorientación cardíaca. No es un producto sanitario ni está validado para uso clínico. No lo uses para
+diagnosticar ni para tomar decisiones sobre pacientes. Todo lo que exporta lleva este aviso en sus metadatos.
+
+CardioPyTomo is experimental research software (SPECT reconstruction with PyTomography and cardiac
+reorientation). It is not a medical device and it is not validated for clinical use.
+
+Licencia / License: MIT. Componentes de terceros / third-party components: carpeta "licenses" de la
+instalación (Qt for Python: LGPL-3.0).
